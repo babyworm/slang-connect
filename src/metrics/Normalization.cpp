@@ -16,9 +16,13 @@ uint64_t mix(uint64_t h, uint64_t v) {
     return h ^ (v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2));
 }
 
-uint64_t hashStr(const std::string& s) { return std::hash<std::string>{}(s); }
+uint64_t hashStr(const std::string& s) {
+    return std::hash<std::string>{}(s);
+}
 
-bool isTemp(const ValueRef& ref) { return ref.hier_path.rfind("__t", 0) == 0; }
+bool isTemp(const ValueRef& ref) {
+    return ref.hier_path.rfind("__t", 0) == 0;
+}
 
 // Signature with bit positions removed: slices of different lanes of the
 // same bus compare equal.

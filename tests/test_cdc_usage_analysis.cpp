@@ -30,7 +30,8 @@ namespace {
 
 fs::path writeTemp(const std::string& content, const std::string& suffix) {
     static int counter = 0;
-    auto path = fs::temp_directory_path() / ("svlens_cdc_usage_analysis_" + std::to_string(::getpid()) + "_" + std::to_string(counter++) + suffix);
+    auto path = fs::temp_directory_path() /
+                ("svlens_cdc_usage_analysis_" + std::to_string(::getpid()) + "_" + std::to_string(counter++) + suffix);
     std::ofstream(path, std::ios::binary) << content;
     return path;
 }
@@ -204,8 +205,7 @@ TEST_CASE("CDC usage: --sync-stages compares the real chain length", "[cdc][sync
         REQUIRE(shift.crossings.size() == 1);
         CHECK(shift.crossings[0].sync_type == SyncType::NFF); // was two_ff for STAGES=4
         CHECK(shift.crossings[0].sync_stages == std::optional<int>{4});
-        CHECK(shift.crossings[0].category ==
-              (required <= 4 ? ViolationCategory::Info : ViolationCategory::Violation));
+        CHECK(shift.crossings[0].category == (required <= 4 ? ViolationCategory::Info : ViolationCategory::Violation));
     }
 }
 
@@ -236,8 +236,7 @@ TEST_CASE("CDC usage: a short handshake chain is a VIOLATION that says why", "[c
     CHECK(ids == std::vector<std::string>{"VIOLATION-1", "VIOLATION-2"});
 }
 
-TEST_CASE("CDC usage: a stage shortfall keeps the crossing's more specific rule",
-          "[cdc][sync][stages][usage]") {
+TEST_CASE("CDC usage: a stage shortfall keeps the crossing's more specific rule", "[cdc][sync][stages][usage]") {
     // --sync-stages used to rewrite Ac_cdc02/Ac_cdc04 to Ac_cdc01, so a
     // rule-keyed waiver or SARIF consumer saw a different rule per setting.
     constexpr const char* kCombBeforeSync = R"(
@@ -333,9 +332,9 @@ TEST_CASE("CDC usage: the counted chain ends at a width change or a fan-out", "[
             assign x = f1 ^ f2;
         endmodule
     )";
-    for (const auto& [source, top, stages] : {std::tuple{kObserved, "observed_unit", 2},
-                                              std::tuple{kEdgeDetect, "edge_unit", 2},
-                                              std::tuple{kThreeThenFanout, "three_unit", 3}}) {
+    for (const auto& [source, top, stages] :
+         {std::tuple{kObserved, "observed_unit", 2}, std::tuple{kEdgeDetect, "edge_unit", 2},
+          std::tuple{kThreeThenFanout, "three_unit", 3}}) {
         INFO(top);
         StagePipeline relaxed(source, top, 2);
         REQUIRE(relaxed.crossings.size() == 1);
@@ -381,7 +380,8 @@ TEST_CASE("CDC usage: a flop after a shift-register synchronizer is one more sta
     // reg_q[2] ended the chain: three_ff/3, and --sync-stages 4 failed a
     // 4-flop synchronizer. The flops in series are reg_q[0], reg_q[1],
     // reg_q[2] and out: four stages.
-    const auto shiftOut = shiftDesign("shift_out_top", kShiftCore, "  always_ff @(posedge clk_b) o1 <= s;\n  assign q = o1;");
+    const auto shiftOut =
+        shiftDesign("shift_out_top", kShiftCore, "  always_ff @(posedge clk_b) o1 <= s;\n  assign q = o1;");
     for (int required = 2; required <= 5; ++required) {
         StagePipeline run(shiftOut, "shift_out_top", required);
         REQUIRE(run.crossings.size() == 1);
@@ -646,10 +646,10 @@ TEST_CASE("CDC usage: a stage left out of an async reset or written bit by bit s
         endmodule
     )";
     for (const auto& [top, stages] :
-         {std::pair{"partial_rst3", 3}, std::pair{"rst_order3", 3}, std::pair{"rst_high3", 3},
-          std::pair{"perbit3", 3}, std::pair{"vec1_3", 3}, std::pair{"bit_rst3", 3}, std::pair{"slice3", 3},
-          std::pair{"rst_en2", 2}, std::pair{"rst_only2", 2}, std::pair{"bit_swap2", 2},
-          std::pair{"bit_part2", 2}, std::pair{"bit_en2", 2}, std::pair{"bit_tie2", 2}}) {
+         {std::pair{"partial_rst3", 3}, std::pair{"rst_order3", 3}, std::pair{"rst_high3", 3}, std::pair{"perbit3", 3},
+          std::pair{"vec1_3", 3}, std::pair{"bit_rst3", 3}, std::pair{"slice3", 3}, std::pair{"rst_en2", 2},
+          std::pair{"rst_only2", 2}, std::pair{"bit_swap2", 2}, std::pair{"bit_part2", 2}, std::pair{"bit_en2", 2},
+          std::pair{"bit_tie2", 2}}) {
         INFO(top);
         StagePipeline relaxed(kDesigns, top, 2);
         REQUIRE(relaxed.crossings.size() == 1);
@@ -694,9 +694,8 @@ TEST_CASE("CDC usage: an Ac_cdc12 hint carries the chain's stage count, not its 
     // stays INFO, so one short chain is one VIOLATION.
     StagePipeline strict(kQuasiStatic, "quasi_unit", 5);
     REQUIRE(strict.crossings.size() == 2);
-    CHECK(std::count_if(strict.crossings.begin(), strict.crossings.end(), [](const CrossingReport& c) {
-              return c.category == ViolationCategory::Violation;
-          }) == 1);
+    CHECK(std::count_if(strict.crossings.begin(), strict.crossings.end(),
+                        [](const CrossingReport& c) { return c.category == ViolationCategory::Violation; }) == 1);
     const auto quasi = hint(strict.crossings);
     CHECK(quasi.category == ViolationCategory::Info);
     CHECK(quasi.sync_stages == std::optional<int>{4});
@@ -1119,8 +1118,8 @@ TEST_CASE("CDC usage: calls in a stage's block and loops at the iteration limit"
           assign q = s3;
         endmodule
     )";
-    for (const auto& [top, stages] : {std::pair{"display3", 3}, std::pair{"task_hold2", 2},
-                                      std::pair{"loop1024_3", 3}, std::pair{"loop1025_2", 2}})
+    for (const auto& [top, stages] :
+         {std::pair{"display3", 3}, std::pair{"task_hold2", 2}, std::pair{"loop1024_3", 3}, std::pair{"loop1025_2", 2}})
         checkStageCount(kDesigns, top, stages);
 
     StagePipeline display(kDesigns, "display3", 3);
@@ -1211,8 +1210,7 @@ TEST_CASE("CDC usage: a stage records the synchronous reset levels under which i
     }
 }
 
-TEST_CASE("CDC usage: a write to a struct member after the copy overrides the member",
-          "[cdc][sync][stages][usage]") {
+TEST_CASE("CDC usage: a write to a struct member after the copy overrides the member", "[cdc][sync][stages][usage]") {
     // `s3 <= s2; s3.a <= 1'b0;` ties member a off as `s3[1] <= 1'b0` does,
     // but the stage walk did not see member writes: s3 counted as a third
     // stage (three_ff/3, no VIOLATION at --sync-stages 3) and the

@@ -87,8 +87,7 @@ bool sameFileTail(const std::vector<std::string>& a, const std::vector<std::stri
 // ("a.sv:13: line length ..." / "a.sv: 3 modules ..."); drop that echo so
 // a moved finding keeps the same message.
 std::string messageWithoutLocator(const DiffIssue& issue) {
-    const auto file = issue.line ? issue.port.substr(0, issue.port.size() - lineSuffix(issue.line).size())
-                                 : issue.port;
+    const auto file = issue.line ? issue.port.substr(0, issue.port.size() - lineSuffix(issue.line).size()) : issue.port;
     for (const auto& echo : {issue.port + ": ", file + ": "})
         if (issue.detail.starts_with(echo))
             return issue.detail.substr(echo.size());
@@ -281,9 +280,8 @@ struct Matcher {
                 std::vector<std::tuple<uint32_t, size_t, size_t>> pairs;
                 for (size_t c = 0; c < cur.size(); ++c)
                     for (size_t b = 0; b < base.size(); ++b)
-                        pairs.emplace_back(cur[c].line > base[b].line ? cur[c].line - base[b].line
-                                                                      : base[b].line - cur[c].line,
-                                           c, b);
+                        pairs.emplace_back(
+                            cur[c].line > base[b].line ? cur[c].line - base[b].line : base[b].line - cur[c].line, c, b);
                 std::sort(pairs.begin(), pairs.end());
                 for (const auto& [distance, c, b] : pairs)
                     take(cur[c], base[b]);

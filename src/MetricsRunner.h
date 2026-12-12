@@ -14,8 +14,7 @@ bool loadBaselineForRun(const MetricsCliOptions& opts, BaselineReport& baseline)
 
 // Runs metrics with a baseline already loaded by loadBaselineForRun (null when
 // no --baseline was given).
-int runMetricsWithCompilation(slang::ast::Compilation& compilation,
-                              const MetricsCliOptions& opts,
+int runMetricsWithCompilation(slang::ast::Compilation& compilation, const MetricsCliOptions& opts,
                               const BaselineReport* baseline);
 
 // Loads and checks --baseline, then runs metrics.

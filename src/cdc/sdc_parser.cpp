@@ -135,11 +135,16 @@ std::vector<std::pair<size_t, std::string>> SdcParser::splitCommands(const std::
             current.clear();
         };
         for (char c : logical) {
-            if (c == '"' && brackets == 0 && braces == 0) quoted = !quoted;
-            else if (!quoted && c == '[') ++brackets;
-            else if (!quoted && c == ']' && brackets > 0) --brackets;
-            else if (!quoted && c == '{') ++braces;
-            else if (!quoted && c == '}' && braces > 0) --braces;
+            if (c == '"' && brackets == 0 && braces == 0)
+                quoted = !quoted;
+            else if (!quoted && c == '[')
+                ++brackets;
+            else if (!quoted && c == ']' && brackets > 0)
+                --brackets;
+            else if (!quoted && c == '{')
+                ++braces;
+            else if (!quoted && c == '}' && braces > 0)
+                --braces;
             if (c == ';' && !quoted && brackets == 0 && braces == 0) {
                 push();
                 continue;
@@ -224,8 +229,7 @@ std::vector<std::string> SdcParser::tokenize(const std::string& line) {
     return tokens;
 }
 
-SdcClockDef SdcParser::parseCreateClock(const std::vector<std::string>& tokens,
-                                        std::vector<std::string>& problems) {
+SdcClockDef SdcParser::parseCreateClock(const std::vector<std::string>& tokens, std::vector<std::string>& problems) {
     SdcClockDef def;
     bool periodGiven = false;
     for (size_t i = 1; i < tokens.size(); i++) {
@@ -272,8 +276,7 @@ SdcGeneratedClockDef SdcParser::parseGeneratedClock(const std::vector<std::strin
             if (const auto ratio = parsePositiveInt(value))
                 (option == "-divide_by" ? def.divide_by : def.multiply_by) = *ratio;
             else
-                problems.push_back("create_generated_clock " + option + " '" + value +
-                                   "' is not a positive integer");
+                problems.push_back("create_generated_clock " + option + " '" + value + "' is not a positive integer");
         } else if (tokens[i] == "-invert") {
             def.invert = true;
         } else if (tokens[i] == "-master_clock" || tokens[i] == "-edges" || tokens[i] == "-edge_shift" ||

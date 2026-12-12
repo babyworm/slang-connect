@@ -379,7 +379,8 @@ AllModeArgs routeAllModeArgs(const std::vector<std::string>& args, const std::ve
                 continue;
             }
             if (stripped == "--top") {
-                fail("'" + name + "' is not an 'svlens all' option: give --top once, unprefixed; every analysis uses it");
+                fail("'" + name +
+                     "' is not an 'svlens all' option: give --top once, unprefixed; every analysis uses it");
                 continue;
             }
             if (stripped == "--output" || stripped == "-o") {

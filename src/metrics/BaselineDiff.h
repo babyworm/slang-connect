@@ -33,14 +33,14 @@ struct RunOption {
 // A previous metrics_report.json, validated and reduced to what the diff needs.
 struct BaselineReport {
     std::string path;
-    std::string version;            // report format version
-    std::string tool_version;       // svlens version that wrote it; empty when not recorded
-    std::string top;                // the --top module; empty when not recorded
-    std::string root_selection;     // options.roots; empty for reports that predate it
-    int64_t topk = 0;               // options.topk; 0 = every root was listed
+    std::string version;                        // report format version
+    std::string tool_version;                   // svlens version that wrote it; empty when not recorded
+    std::string top;                            // the --top module; empty when not recorded
+    std::string root_selection;                 // options.roots; empty for reports that predate it
+    int64_t topk = 0;                           // options.topk; 0 = every root was listed
     std::map<std::string, std::string> options; // integer and boolean options.* as JSON text
-    bool roots_truncated = false;   // summary.roots_truncated, or fewer roots than cones_analyzed
-    uint64_t cones_analyzed = 0;    // summary.cones_analyzed (whole design)
+    bool roots_truncated = false;               // summary.roots_truncated, or fewer roots than cones_analyzed
+    uint64_t cones_analyzed = 0;                // summary.cones_analyzed (whole design)
     std::vector<RootMetrics> roots;
 };
 
@@ -67,13 +67,13 @@ std::vector<std::string> baselineWarnings(const BaselineReport& baseline, const 
 struct RootDiff {
     std::string root_id;
     std::string root_kind;
-    int32_t raw_delta = 0;       // positive = more transforms
-    int32_t depth_delta = 0;     // positive = deeper logic
+    int32_t raw_delta = 0;   // positive = more transforms
+    int32_t depth_delta = 0; // positive = deeper logic
     int32_t norm_delta = 0;
     bool is_new = false;         // root didn't exist in baseline
     bool is_removed = false;     // root no longer exists
     bool became_approximate = false; // matched root: exact in the baseline, approximate now
-    bool regression = false;     // counts toward --fail-on-regression
+    bool regression = false;         // counts toward --fail-on-regression
     bool improvement = false;
 };
 
@@ -95,10 +95,9 @@ struct BaselineDiffResult {
     uint32_t improvements = 0;
     uint32_t new_roots = 0;
     uint32_t removed_roots = 0;
-    std::vector<RootDiff> root_diffs;   // current roots in order, then removed roots
+    std::vector<RootDiff> root_diffs; // current roots in order, then removed roots
 };
 
-BaselineDiffResult computeBaselineDiff(const BaselineReport& baseline,
-                                       const std::vector<RootMetrics>& currentRoots);
+BaselineDiffResult computeBaselineDiff(const BaselineReport& baseline, const std::vector<RootMetrics>& currentRoots);
 
 } // namespace metrics

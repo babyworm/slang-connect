@@ -9,10 +9,10 @@ namespace sv_cdccheck {
 
 /// A single waiver entry from the YAML waiver file
 struct WaiverEntry {
-    std::string id;           // e.g., "WAIVE-001" (required)
-    std::string crossing;     // "src -> dest"; each side is a glob
-    std::string pattern;      // glob matched against either endpoint: "top.u_debug.*"
-    std::string reason;       // required, non-empty
+    std::string id;       // e.g., "WAIVE-001" (required)
+    std::string crossing; // "src -> dest"; each side is a glob
+    std::string pattern;  // glob matched against either endpoint: "top.u_debug.*"
+    std::string reason;   // required, non-empty
     std::string owner;
     std::string date;         // e.g., "2025-01-15"
 };
@@ -54,13 +54,11 @@ public:
                                            const std::string& dest_signal) const;
 
     /// Index into getWaivers() of the first matching entry, if any
-    std::optional<size_t> findWaiverIndex(const std::string& source_signal,
-                                          const std::string& dest_signal) const;
+    std::optional<size_t> findWaiverIndex(const std::string& source_signal, const std::string& dest_signal) const;
 
     /// Indices into getWaivers() of every matching entry, in file order. The
     /// first one is the waiver that applies; the rest are shadowed by it.
-    std::vector<size_t> findWaiverIndices(const std::string& source_signal,
-                                          const std::string& dest_signal) const;
+    std::vector<size_t> findWaiverIndices(const std::string& source_signal, const std::string& dest_signal) const;
 
     const std::vector<WaiverEntry>& getWaivers() const { return waivers_; }
 
@@ -69,9 +67,7 @@ public:
                              const std::string& signal);
 
     /// Check if a "src -> dst" crossing string matches source->dest
-    static bool matchCrossing(const std::string& crossing,
-                              const std::string& source,
-                              const std::string& dest);
+    static bool matchCrossing(const std::string& crossing, const std::string& source, const std::string& dest);
 
 private:
     std::vector<WaiverEntry> waivers_;

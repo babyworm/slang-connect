@@ -42,8 +42,8 @@ struct ConventionRules {
     // (reported once per register); `comb_input_suffix: "_d"` enables
     // the "`<base>_q` register needs a `<base>_d` driver" rule. Empty
     // (the default) disables each rule. Only "_q" / "_d" are supported.
-    std::string regOutputSuffix;   // "" or "_q"
-    std::string combInputSuffix;   // "" or "_d"
+    std::string regOutputSuffix; // "" or "_q"
+    std::string combInputSuffix; // "" or "_d"
 
     // lowRISC: integer literals need an explicit width (`8'd2`, not `2`;
     // bare 0 and 1 are allowed). Off by default.

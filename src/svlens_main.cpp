@@ -49,8 +49,12 @@ std::string scalar(const YAML::Node& node) {
 
 // A missing key of a const yaml-cpp node is an invalid node, and asking an
 // invalid node for its type throws; every optional field is checked first.
-bool isMap(const YAML::Node& node) { return node && node.IsMap(); }
-bool isSequence(const YAML::Node& node) { return node && node.IsSequence(); }
+bool isMap(const YAML::Node& node) {
+    return node && node.IsMap();
+}
+bool isSequence(const YAML::Node& node) {
+    return node && node.IsSequence();
+}
 
 CorrelationResult correlateReports(const fs::path& connPath, const fs::path& cdcPath) {
     if (!fs::exists(connPath) || !fs::exists(cdcPath))
@@ -122,48 +126,61 @@ void printDocsPointer(std::FILE* out) {
 }
 
 void printUsage(std::FILE* out) {
-    const std::string usage =
-        std::string("svlens v") + SVLENS_VERSION + " -- Unified SystemVerilog structural analysis\n\n"
-        "Usage:\n"
-        "  " + commoncli::usageLine("conn") + "\n"
-        "  " + commoncli::usageLine("cdc") + "\n"
-        "  " + commoncli::usageLine("metrics") + "\n"
-        "  " + commoncli::usageLine("all") + "\n"
-        "  svlens help [conn|cdc|metrics|all]\n"
-        "  svlens --version\n\n"
-        "Modes:\n"
-        "  conn      Port / connectivity analysis\n"
-        "  cdc       Clock-domain crossing analysis\n"
-        "  metrics   RTL transformation complexity analysis\n"
-        "  all       Run conn + cdc + metrics under one output root ('both' is an alias)\n\n"
-        "Quick start:\n"
-        "  svlens conn -f rtl/filelist.f --top soc_top\n"
-        "  svlens cdc -f rtl/filelist.f --top soc_top --sdc syn/clocks.sdc\n"
-        "  svlens metrics -f rtl/filelist.f --top soc_top\n"
-        "  svlens all -f rtl/filelist.f --top soc_top -o reports\n\n"
-        "Options:\n"
-        "  Run 'svlens help <mode>' for a mode's options. In 'svlens all', give each\n"
-        "  analysis's options with its prefix (--conn-format, --cdc-sdc, --metrics-topk).\n"
-        "  An option that takes a value accepts '--name value' and '--name=value'.\n\n"
-        "Exit Codes:\n"
-        "  0       Success: no counted findings\n"
-        "  1-254   conn: counted issues; cdc: VIOLATIONs (plus CAUTIONs with --strict);\n"
-        "          each capped at 254. metrics: 2 = regression (--fail-on-regression).\n"
-        "          all: the largest of the three.\n"
-        "  255     Error: bad option or value, unusable input file, compile failure,\n"
-        "          or a report that could not be written\n\n"
-        "Product boundary:\n"
-        "  " + commoncli::productBoundaryNote() + "\n"
-        "  Treat it as CI / review support, not a sign-off-equivalent replacement.\n\n";
+    const std::string usage = std::string("svlens v") + SVLENS_VERSION +
+                              " -- Unified SystemVerilog structural analysis\n\n"
+                              "Usage:\n"
+                              "  " +
+                              commoncli::usageLine("conn") +
+                              "\n"
+                              "  " +
+                              commoncli::usageLine("cdc") +
+                              "\n"
+                              "  " +
+                              commoncli::usageLine("metrics") +
+                              "\n"
+                              "  " +
+                              commoncli::usageLine("all") +
+                              "\n"
+                              "  svlens help [conn|cdc|metrics|all]\n"
+                              "  svlens --version\n\n"
+                              "Modes:\n"
+                              "  conn      Port / connectivity analysis\n"
+                              "  cdc       Clock-domain crossing analysis\n"
+                              "  metrics   RTL transformation complexity analysis\n"
+                              "  all       Run conn + cdc + metrics under one output root ('both' is an alias)\n\n"
+                              "Quick start:\n"
+                              "  svlens conn -f rtl/filelist.f --top soc_top\n"
+                              "  svlens cdc -f rtl/filelist.f --top soc_top --sdc syn/clocks.sdc\n"
+                              "  svlens metrics -f rtl/filelist.f --top soc_top\n"
+                              "  svlens all -f rtl/filelist.f --top soc_top -o reports\n\n"
+                              "Options:\n"
+                              "  Run 'svlens help <mode>' for a mode's options. In 'svlens all', give each\n"
+                              "  analysis's options with its prefix (--conn-format, --cdc-sdc, --metrics-topk).\n"
+                              "  An option that takes a value accepts '--name value' and '--name=value'.\n\n"
+                              "Exit Codes:\n"
+                              "  0       Success: no counted findings\n"
+                              "  1-254   conn: counted issues; cdc: VIOLATIONs (plus CAUTIONs with --strict);\n"
+                              "          each capped at 254. metrics: 2 = regression (--fail-on-regression).\n"
+                              "          all: the largest of the three.\n"
+                              "  255     Error: bad option or value, unusable input file, compile failure,\n"
+                              "          or a report that could not be written\n\n"
+                              "Product boundary:\n"
+                              "  " +
+                              commoncli::productBoundaryNote() +
+                              "\n"
+                              "  Treat it as CI / review support, not a sign-off-equivalent replacement.\n\n";
     fmt::print(out, "{}", usage);
     printDocsPointer(out);
 }
 
 void printAllUsage(std::FILE* out) {
     const std::string usage =
-        std::string("svlens all v") + SVLENS_VERSION + " -- Combined connectivity, CDC, and metrics analysis\n\n"
+        std::string("svlens all v") + SVLENS_VERSION +
+        " -- Combined connectivity, CDC, and metrics analysis\n\n"
         "Usage:\n"
-        "  " + commoncli::usageLine("all") + "\n\n"
+        "  " +
+        commoncli::usageLine("all") +
+        "\n\n"
         "Required:\n"
         "  --top <module>                 Top-level module name (every analysis uses it)\n"
         "  <SV_FILES...> / -f / -F        SystemVerilog sources or filelists\n\n"
@@ -172,7 +189,9 @@ void printAllUsage(std::FILE* out) {
         "  -q, --quiet                    Short console output from every analysis\n"
         "  -h, --help                     Show this help\n"
         "  --version                      Show version\n"
-        "  " + commoncli::passThroughNote() + "\n\n"
+        "  " +
+        commoncli::passThroughNote() +
+        "\n\n"
         "Analysis options:\n"
         "  Only the options above are written unprefixed. Every other option belongs to\n"
         "  one analysis and takes that analysis's prefix; its value follows as usual:\n"
@@ -415,7 +434,9 @@ std::string statusForExitCode(int exitCode, bool metrics) {
     return "issues";
 }
 
-bool emitsJson(const std::string& format) { return format == "json" || format == "all"; }
+bool emitsJson(const std::string& format) {
+    return format == "json" || format == "all";
+}
 
 std::string jsonList(const std::vector<std::string>& items) {
     if (items.empty())

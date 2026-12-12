@@ -12,16 +12,16 @@ namespace connect {
 // Provenance of a waived issue, so reports can show which waiver
 // suppressed which finding (owner/date support re-review).
 struct WaiverRef {
-    std::string kind;    // "yaml" or "inline"
-    std::string file;    // waiver YAML file, or the source file holding the inline directive
-    uint32_t line = 0;   // inline directive line (0 for YAML waivers)
-    size_t index = 0;    // 1-based entry index in the YAML waiver list (0 for inline)
-    std::string id;      // optional YAML `id`
-    std::string match;   // the `pattern`, `source`, or inline `path=` scope that matched
-    std::string type;    // waiver `type` / inline rule id
+    std::string kind;  // "yaml" or "inline"
+    std::string file;  // waiver YAML file, or the source file holding the inline directive
+    uint32_t line = 0; // inline directive line (0 for YAML waivers)
+    size_t index = 0;  // 1-based entry index in the YAML waiver list (0 for inline)
+    std::string id;    // optional YAML `id`
+    std::string match; // the `pattern`, `source`, or inline `path=` scope that matched
+    std::string type;  // waiver `type` / inline rule id
     std::string reason;
-    std::string owner;   // optional YAML `owner`
-    std::string date;    // optional YAML `date`
+    std::string owner; // optional YAML `owner`
+    std::string date;  // optional YAML `date`
 };
 
 struct Issue {
@@ -89,9 +89,9 @@ struct Issue {
     // Every built-in type name, in enum order. Used to validate waiver
     // `type:` values so a typo cannot silently disable a waiver.
     static const std::vector<std::string>& allTypeNames() {
-        static const std::vector<std::string> names = {
-            "WIDTH_MISMATCH",      "TYPE_MISMATCH", "DANGLING_OUTPUT",  "UNDRIVEN_INPUT",   "PROTOCOL_INCOMPLETE",
-            "CONVENTION",          "EXPECT_MISSING", "EXPECT_FORBIDDEN", "SYNTH_RISK"};
+        static const std::vector<std::string> names = {"WIDTH_MISMATCH", "TYPE_MISMATCH",       "DANGLING_OUTPUT",
+                                                       "UNDRIVEN_INPUT", "PROTOCOL_INCOMPLETE", "CONVENTION",
+                                                       "EXPECT_MISSING", "EXPECT_FORBIDDEN",    "SYNTH_RISK"};
         return names;
     }
 

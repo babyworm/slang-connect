@@ -63,8 +63,10 @@ std::vector<std::string> splitCsv(const std::string& s) {
         if (end == std::string::npos)
             end = s.size();
         size_t b = start, e = end;
-        while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
-        while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+        while (b < e && std::isspace(static_cast<unsigned char>(s[b])))
+            ++b;
+        while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1])))
+            --e;
         if (b < e)
             out.emplace_back(s, b, e - b);
         start = end + 1;
@@ -150,19 +152,32 @@ private:
     static Chars namedClass(std::string_view name) {
         const Chars lower = range('a', 'z');
         const Chars upper = range('A', 'Z');
-        if (name == "alpha") return lower | upper;
-        if (name == "alnum") return lower | upper | digits();
-        if (name == "digit" || name == "d") return digits();
-        if (name == "w") return word();
-        if (name == "lower") return lower;
-        if (name == "upper") return upper;
-        if (name == "xdigit") return digits() | range('a', 'f') | range('A', 'F');
-        if (name == "space" || name == "s") return space();
-        if (name == "blank") return range(' ', ' ') | range('\t', '\t');
-        if (name == "punct") return range('!', '/') | range(':', '@') | range('[', '`') | range('{', '~');
-        if (name == "cntrl") return range(0, 31) | range(127, 127);
-        if (name == "graph") return range('!', '~');
-        if (name == "print") return range(' ', '~');
+        if (name == "alpha")
+            return lower | upper;
+        if (name == "alnum")
+            return lower | upper | digits();
+        if (name == "digit" || name == "d")
+            return digits();
+        if (name == "w")
+            return word();
+        if (name == "lower")
+            return lower;
+        if (name == "upper")
+            return upper;
+        if (name == "xdigit")
+            return digits() | range('a', 'f') | range('A', 'F');
+        if (name == "space" || name == "s")
+            return space();
+        if (name == "blank")
+            return range(' ', ' ') | range('\t', '\t');
+        if (name == "punct")
+            return range('!', '/') | range(':', '@') | range('[', '`') | range('{', '~');
+        if (name == "cntrl")
+            return range(0, 31) | range(127, 127);
+        if (name == "graph")
+            return range('!', '~');
+        if (name == "print")
+            return range(' ', '~');
         return ~Chars();
     }
 
@@ -186,37 +201,70 @@ private:
                 ++pos_;
         };
         switch (c) {
-            case 'd': one(digits()); break;
-            case 'D': one(~digits()); break;
-            case 'w': one(word()); break;
-            case 'W': one(~word()); break;
-            case 's': one(space()); break;
-            case 'S': one(~space()); break;
-            case 'n': one(range('\n', '\n')); break;
-            case 'r': one(range('\r', '\r')); break;
-            case 't': one(range('\t', '\t')); break;
-            case 'f': one(range('\f', '\f')); break;
-            case 'v': one(range('\v', '\v')); break;
-            case '0': one(range('\0', '\0')); break;
-            // \xHH, \uHHHH, \cX: one character, not decoded, so it may be any.
-            case 'x': skip(2); one(~Chars()); break;
-            case 'u': skip(4); one(~Chars()); break;
-            case 'c': skip(1); one(~Chars()); break;
-            case 'b':
-                if (inClass)
-                    one(range('\b', '\b'));
-                break; // a word boundary matches no character
-            case 'B':
-                if (inClass)
-                    one(range('B', 'B'));
-                break;
-            default:
-                if (!inClass && c >= '1' && c <= '9') { // a back-reference
-                    atom.chars = ~Chars();
-                    atom.varies = true;
-                } else {
-                    one(range(static_cast<unsigned char>(c), static_cast<unsigned char>(c)));
-                }
+        case 'd':
+            one(digits());
+            break;
+        case 'D':
+            one(~digits());
+            break;
+        case 'w':
+            one(word());
+            break;
+        case 'W':
+            one(~word());
+            break;
+        case 's':
+            one(space());
+            break;
+        case 'S':
+            one(~space());
+            break;
+        case 'n':
+            one(range('\n', '\n'));
+            break;
+        case 'r':
+            one(range('\r', '\r'));
+            break;
+        case 't':
+            one(range('\t', '\t'));
+            break;
+        case 'f':
+            one(range('\f', '\f'));
+            break;
+        case 'v':
+            one(range('\v', '\v'));
+            break;
+        case '0':
+            one(range('\0', '\0'));
+            break;
+        // \xHH, \uHHHH, \cX: one character, not decoded, so it may be any.
+        case 'x':
+            skip(2);
+            one(~Chars());
+            break;
+        case 'u':
+            skip(4);
+            one(~Chars());
+            break;
+        case 'c':
+            skip(1);
+            one(~Chars());
+            break;
+        case 'b':
+            if (inClass)
+                one(range('\b', '\b'));
+            break; // a word boundary matches no character
+        case 'B':
+            if (inClass)
+                one(range('B', 'B'));
+            break;
+        default:
+            if (!inClass && c >= '1' && c <= '9') { // a back-reference
+                atom.chars = ~Chars();
+                atom.varies = true;
+            } else {
+                one(range(static_cast<unsigned char>(c), static_cast<unsigned char>(c)));
+            }
         }
         return atom;
     }
@@ -401,10 +449,10 @@ private:
     static Body alternatives(const std::vector<Body>& branches) {
         Body body;
         body.canBeEmpty = false;
-        bool fixed = true;            // every alternative is one fixed text
-        bool someEmpty = false;       // an alternative can match the empty text ...
-        bool someNonEmpty = false;    // ... and another cannot: (a|) is elastic
-        Chars starts;                 // the characters an alternative can start with
+        bool fixed = true;         // every alternative is one fixed text
+        bool someEmpty = false;    // an alternative can match the empty text ...
+        bool someNonEmpty = false; // ... and another cannot: (a|) is elastic
+        Chars starts;              // the characters an alternative can start with
         for (const auto& branch : branches) {
             body.all |= branch.all;
             body.canBeEmpty = body.canBeEmpty || branch.canBeEmpty;
@@ -549,16 +597,16 @@ void validatePattern(const std::string& path, const char* key, const std::string
 bool isFileScoped(StyleObservation::Kind kind) {
     using K = StyleObservation::Kind;
     switch (kind) {
-        case K::LineTooLong:
-        case K::HardTab:
-        case K::TrailingWhitespace:
-        case K::MultipleModulesPerFile:
-        case K::FileNameMismatch:
-        case K::BareIntegerLiteral:
-        case K::WildcardPortConnection:
-            return true;
-        default:
-            return false;
+    case K::LineTooLong:
+    case K::HardTab:
+    case K::TrailingWhitespace:
+    case K::MultipleModulesPerFile:
+    case K::FileNameMismatch:
+    case K::BareIntegerLiteral:
+    case K::WildcardPortConnection:
+        return true;
+    default:
+        return false;
     }
 }
 
@@ -569,24 +617,42 @@ bool isFileScoped(StyleObservation::Kind kind) {
 bool styleRuleEnabled(StyleObservation::Kind kind, const ConventionRules& rules) {
     using K = StyleObservation::Kind;
     switch (kind) {
-        case K::LegacyAlwaysBlock:      return rules.prohibitLegacyAlways;
-        case K::AnonymousEnum:          return rules.prohibitAnonymousEnums;
-        case K::UnnamedGenerateBlock:   return rules.requireNamedGenerateBlocks;
-        case K::ParameterNameViolation: return !rules.parameterCasePattern.empty();
-        case K::TypedefSuffixViolation: return !rules.typedefSuffixPattern.empty();
-        case K::ResetPolarityBad:       return rules.enforceResetStyle;
-        case K::MissingDSuffix:         return !rules.combInputSuffix.empty();
-        case K::WildcardPortConnection: return rules.prohibitWildcardPortConnections;
-        case K::BareIntegerLiteral:     return rules.requireSizedLiterals;
-        case K::MissingQSuffix:         return !rules.regOutputSuffix.empty();
-        case K::BannedStateType:        return rules.prohibitTwoStateTypes;
-        case K::MissingCaseDefault:     return rules.requireCaseDefault;
-        case K::MissingUniqueCase:      return rules.requireUniqueCase;
-        case K::LineTooLong:            return rules.maxLineLength > 0;
-        case K::HardTab:                return rules.prohibitHardTabs;
-        case K::TrailingWhitespace:     return rules.prohibitTrailingWhitespace;
-        case K::MultipleModulesPerFile: return rules.prohibitMultipleModulesPerFile;
-        case K::FileNameMismatch:       return rules.enforceFileModuleMatch;
+    case K::LegacyAlwaysBlock:
+        return rules.prohibitLegacyAlways;
+    case K::AnonymousEnum:
+        return rules.prohibitAnonymousEnums;
+    case K::UnnamedGenerateBlock:
+        return rules.requireNamedGenerateBlocks;
+    case K::ParameterNameViolation:
+        return !rules.parameterCasePattern.empty();
+    case K::TypedefSuffixViolation:
+        return !rules.typedefSuffixPattern.empty();
+    case K::ResetPolarityBad:
+        return rules.enforceResetStyle;
+    case K::MissingDSuffix:
+        return !rules.combInputSuffix.empty();
+    case K::WildcardPortConnection:
+        return rules.prohibitWildcardPortConnections;
+    case K::BareIntegerLiteral:
+        return rules.requireSizedLiterals;
+    case K::MissingQSuffix:
+        return !rules.regOutputSuffix.empty();
+    case K::BannedStateType:
+        return rules.prohibitTwoStateTypes;
+    case K::MissingCaseDefault:
+        return rules.requireCaseDefault;
+    case K::MissingUniqueCase:
+        return rules.requireUniqueCase;
+    case K::LineTooLong:
+        return rules.maxLineLength > 0;
+    case K::HardTab:
+        return rules.prohibitHardTabs;
+    case K::TrailingWhitespace:
+        return rules.prohibitTrailingWhitespace;
+    case K::MultipleModulesPerFile:
+        return rules.prohibitMultipleModulesPerFile;
+    case K::FileNameMismatch:
+        return rules.enforceFileModuleMatch;
     }
     return false;
 }
@@ -763,8 +829,8 @@ ConventionRules loadConventionRules(const std::string& yamlPath) {
             else if (key == "enforce_file_module_match")
                 rules.enforceFileModuleMatch = flag();
             else
-                badConvention(yamlPath, fmt::format("unknown key '{}' (see 'svlens help conn' for the convention keys)",
-                                                    key));
+                badConvention(yamlPath,
+                              fmt::format("unknown key '{}' (see 'svlens help conn' for the convention keys)", key));
         }
     } catch (const YAML::Exception& e) {
         badConvention(yamlPath, std::string("malformed value: ") + e.what());

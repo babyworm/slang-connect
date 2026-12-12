@@ -260,11 +260,15 @@ TEST_CASE("DotReport: generate-scope instance IDs are quoted DOT IDs", "[dot][co
     data.topModule = "top";
 
     PortInfo src;
-    src.instancePath = "top.u_a"; src.portName = "o_x";
-    src.direction = ArgumentDirection::Out; src.width = 1;
+    src.instancePath = "top.u_a";
+    src.portName = "o_x";
+    src.direction = ArgumentDirection::Out;
+    src.width = 1;
     PortInfo dst;
-    dst.instancePath = "top.g_lane[0].u_sink"; dst.portName = "i_x";
-    dst.direction = ArgumentDirection::In; dst.width = 1;
+    dst.instancePath = "top.g_lane[0].u_sink";
+    dst.portName = "i_x";
+    dst.direction = ArgumentDirection::In;
+    dst.width = 1;
     data.graph.connections.push_back({src, dst});
 
     std::ostringstream out;

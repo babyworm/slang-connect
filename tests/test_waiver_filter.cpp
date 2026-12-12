@@ -77,8 +77,8 @@ struct WaiverFile {
     std::string path;
     WaiverFile(const std::string& name, const std::string& body) {
         static std::atomic<unsigned> counter{0};
-        dir = fs::temp_directory_path() / ("svlens_waiver_" + std::to_string(::getpid()) + "_" +
-                                           std::to_string(++counter));
+        dir = fs::temp_directory_path() /
+              ("svlens_waiver_" + std::to_string(::getpid()) + "_" + std::to_string(++counter));
         fs::remove_all(dir);
         fs::create_directories(dir);
         path = (dir / name).string();
@@ -161,17 +161,16 @@ TEST_CASE("WaiverFilter: a CDC waiver file given to conn says where it belongs",
 }
 
 TEST_CASE("WaiverFilter: waived issues carry the waiver that matched", "[waiver][rs-21]") {
-    WaiverFile file("test_waiver_provenance.yaml",
-                    "waivers:\n"
-                    "  - pattern: \"top.u_x.*\"\n"
-                    "    type: WIDTH_MISMATCH\n"
-                    "    reason: other type\n"
-                    "  - id: W-17\n"
-                    "    pattern: \"top.u_a.o_*\"\n"
-                    "    type: DANGLING_OUTPUT\n"
-                    "    reason: debug bus\n"
-                    "    owner: alice\n"
-                    "    date: 2026-12-01\n");
+    WaiverFile file("test_waiver_provenance.yaml", "waivers:\n"
+                                                   "  - pattern: \"top.u_x.*\"\n"
+                                                   "    type: WIDTH_MISMATCH\n"
+                                                   "    reason: other type\n"
+                                                   "  - id: W-17\n"
+                                                   "    pattern: \"top.u_a.o_*\"\n"
+                                                   "    type: DANGLING_OUTPUT\n"
+                                                   "    reason: debug bus\n"
+                                                   "    owner: alice\n"
+                                                   "    date: 2026-12-01\n");
     WaiverFilter filter(file.path);
     auto result = filter.apply({makeIssue(Issue::Type::DANGLING_OUTPUT, "top.u_a", "o_debug"),
                                 makeIssue(Issue::Type::DANGLING_OUTPUT, "top.u_b", "o_debug")});
@@ -193,11 +192,10 @@ TEST_CASE("WaiverFilter: waived issues carry the waiver that matched", "[waiver]
 }
 
 TEST_CASE("WaiverFilter: source-text findings are waived by their file:line locator", "[waiver][conn-12]") {
-    WaiverFile file("test_waiver_file_scope.yaml",
-                    "waivers:\n"
-                    "  - source: \"rtl/legacy.sv:12\"\n"
-                    "    type: CONVENTION\n"
-                    "    reason: vendor file\n");
+    WaiverFile file("test_waiver_file_scope.yaml", "waivers:\n"
+                                                   "  - source: \"rtl/legacy.sv:12\"\n"
+                                                   "    type: CONVENTION\n"
+                                                   "    reason: vendor file\n");
     Issue lineTooLong;
     lineTooLong.type = Issue::Type::CONVENTION;
     lineTooLong.severity = Issue::Severity::INFO;

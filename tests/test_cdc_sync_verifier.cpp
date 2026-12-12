@@ -1072,7 +1072,8 @@ TEST_CASE("CDC SyncVerifier: comb logic before sync still blocks TwoFF",
     // misread chain three_ff or n_ff, which a TwoFF-only check misses.
     bool anyFlopChain = false;
     for (const auto& c : pipeline.crossings)
-        if (isFlopChainSync(c.sync_type)) anyFlopChain = true;
+        if (isFlopChainSync(c.sync_type))
+            anyFlopChain = true;
     CHECK_FALSE(anyFlopChain);
 
     REQUIRE(pipeline.crossings.size() == 1);
@@ -1729,7 +1730,8 @@ TEST_CASE("CDC SyncVerifier: multi-fanin dest blocks TwoFF",
     REQUIRE(!pipeline.crossings.empty());
     bool foundQaTwoFF = false;
     for (const auto& c : pipeline.crossings) {
-        if (!isFlopChainSync(c.sync_type)) continue; // two_ff, three_ff or n_ff
+        if (!isFlopChainSync(c.sync_type))
+            continue; // two_ff, three_ff or n_ff
         if (c.source_signal.find("q_a") != std::string::npos)
             foundQaTwoFF = true;
     }

@@ -38,9 +38,15 @@ commoncli::AllModeArgs route(const Args& args) {
     return commoncli::routeAllModeArgs(args, realModes());
 }
 
-const Args& connArgs(const commoncli::AllModeArgs& r) { return r.modeArgs[0]; }
-const Args& cdcArgs(const commoncli::AllModeArgs& r) { return r.modeArgs[1]; }
-const Args& metricsArgs(const commoncli::AllModeArgs& r) { return r.modeArgs[2]; }
+const Args& connArgs(const commoncli::AllModeArgs& r) {
+    return r.modeArgs[0];
+}
+const Args& cdcArgs(const commoncli::AllModeArgs& r) {
+    return r.modeArgs[1];
+}
+const Args& metricsArgs(const commoncli::AllModeArgs& r) {
+    return r.modeArgs[2];
+}
 
 bool has(const Args& args, const std::string& arg) {
     return std::find(args.begin(), args.end(), arg) != args.end();
@@ -81,7 +87,8 @@ TEST_CASE("CommonCli: probeOption asks the mode's own parser", "[cli][common][ro
     CHECK_FALSE(commoncli::probeOption(mode("metrics").parse, "-I").known);
 }
 
-TEST_CASE("CommonCli all: every cdc value option keeps its value out of the sources", "[cli][common][root-07][all-04]") {
+TEST_CASE("CommonCli all: every cdc value option keeps its value out of the sources",
+          "[cli][common][root-07][all-04]") {
     const auto r = route({"--top", "t", "rtl/top.sv", "--cdc-sync-cell", "my_sync", "--cdc-glitch-free-mux-cell",
                           "gfmux", "--cdc-emit-sva", "out.sva", "--cdc-config", "cells.yaml", "--cdc-sync-cell", "s2"});
     REQUIRE(r.error.empty());
@@ -100,9 +107,11 @@ TEST_CASE("CommonCli all: every cdc value option keeps its value out of the sour
     CHECK(alias.passThrough == Args{"a.sv"});
 }
 
-TEST_CASE("CommonCli all: every metrics option is forwarded with its value", "[cli][common][root-08][all-08][metrics-15]") {
-    const auto r = route({"--top", "t", "a.sv", "--metrics-roots", "outputs", "--metrics-max-depth", "3",
-                          "--metrics-lane-min-width", "4", "--metrics-no-normalize-bit-lanes", "--metrics-topk", "abc"});
+TEST_CASE("CommonCli all: every metrics option is forwarded with its value",
+          "[cli][common][root-08][all-08][metrics-15]") {
+    const auto r =
+        route({"--top", "t", "a.sv", "--metrics-roots", "outputs", "--metrics-max-depth", "3",
+               "--metrics-lane-min-width", "4", "--metrics-no-normalize-bit-lanes", "--metrics-topk", "abc"});
     REQUIRE(r.error.empty());
     CHECK(r.passThrough == Args{"a.sv"});
     CHECK(hasPair(metricsArgs(r), "--roots", "outputs"));
@@ -148,8 +157,8 @@ TEST_CASE("CommonCli all: unprefixed analysis options name the prefixed form", "
 }
 
 TEST_CASE("CommonCli all: --opt=value works for common and prefixed options", "[cli][common][all-05][gap-09]") {
-    const auto r = route({"--top=t", "--output=out", "a.sv", "--cdc-format=json", "--metrics-topk=1",
-                          "--std=1800-2017", "--conn-format=md"});
+    const auto r = route({"--top=t", "--output=out", "a.sv", "--cdc-format=json", "--metrics-topk=1", "--std=1800-2017",
+                          "--conn-format=md"});
     REQUIRE(r.error.empty());
     CHECK(r.top == "t");
     CHECK(r.outputRoot == "out");
@@ -167,9 +176,8 @@ TEST_CASE("CommonCli all: common options, defaults and pass-through", "[cli][com
     REQUIRE(r.error.empty());
     CHECK(r.outputRoot == "./svlens_reports");
     CHECK_FALSE(r.explicitOutput);
-    CHECK(r.passThrough ==
-          Args{"-f", "rtl/files.f", "-I", "inc", "+define+X=1", "--timescale", "1ns/1ps", "top.sv", "--cmd-ignore",
-               "-sverilog,0"});
+    CHECK(r.passThrough == Args{"-f", "rtl/files.f", "-I", "inc", "+define+X=1", "--timescale", "1ns/1ps", "top.sv",
+                                "--cmd-ignore", "-sverilog,0"});
     for (const auto& args : r.modeArgs) {
         CHECK(hasPair(args, "--top", "soc"));
         CHECK(has(args, "-q"));
@@ -231,8 +239,8 @@ TEST_CASE("CommonCli: one wording for repeated options and output directories", 
     // CC-R3: a parent that is a file, or a file named with a trailing slash,
     // is a conflict found with the options, with one reason in both helpers
     // (create_directories alone says "File exists" for "file/").
-    for (const auto& path : {(dir / "file" / "sub").string(), (dir / "file" / "sub" / "deeper").string(),
-                             (dir / "file").string() + "/"}) {
+    for (const auto& path :
+         {(dir / "file" / "sub").string(), (dir / "file" / "sub" / "deeper").string(), (dir / "file").string() + "/"}) {
         CAPTURE(path);
         CHECK(commoncli::outputDirectoryConflict(path) == notADirectory(path));
         CHECK(commoncli::createOutputDirectory(path) == notADirectory(path));
@@ -306,8 +314,7 @@ TEST_CASE("CommonCli: every mode's parser and the all router word an option erro
         CHECK(mode(name).parse({"--top", "t", option, value, option + "="}).error ==
               option + " requires a non-empty value");
         CHECK(route({"--top", "t", prefixed, value, prefixed + "="}).error == prefixed + " requires a non-empty value");
-        CHECK(mode(name).parse({"--top", "t", option, value, option, value}).error ==
-              option + " given more than once");
+        CHECK(mode(name).parse({"--top", "t", option, value, option, value}).error == option + " given more than once");
         CHECK(route({"--top", "t", prefixed, value, prefixed, value}).error == prefixed + " given more than once");
     }
     // A value its parser rejects ("--depth x") is reported only when the
@@ -416,8 +423,8 @@ TEST_CASE("CommonCli: a flag given a value is an error in every mode and in all"
          {"--help", "--version", "--quiet", "--strict", "--ignore-gated", "--auto-clocks", "--no-check-clock-mux",
           "--check-clock-mux", "--verbose"}},
         {"metrics",
-         {"--help", "--version", "--quiet", "--normalize-bit-lanes", "--no-normalize-bit-lanes",
-          "--fail-on-regression", "--emit-cones", "--emit-raw-graph"}},
+         {"--help", "--version", "--quiet", "--normalize-bit-lanes", "--no-normalize-bit-lanes", "--fail-on-regression",
+          "--emit-cones", "--emit-raw-graph"}},
     };
     for (const auto& [name, options] : flags) {
         for (const auto& flag : options) {
@@ -446,8 +453,7 @@ TEST_CASE("CommonCli: a flag given a value is an error in every mode and in all"
     CHECK(route({"--help=1"}).showHelp);
 }
 
-TEST_CASE("CommonCli: one wording for unknown options and input files that cannot be read",
-          "[cli][common][wording]") {
+TEST_CASE("CommonCli: one wording for unknown options and input files that cannot be read", "[cli][common][wording]") {
     CHECK(commoncli::unknownOptionError("--bogus", "cdc") == "unknown option '--bogus' (see 'svlens help cdc')");
     CHECK(commoncli::unknownOptionError("--bogus", "all") == "unknown option '--bogus' (see 'svlens help all')");
     CHECK(commoncli::unknownOptionError("--bogus", "") == "unknown option '--bogus' (see 'svlens --help')");
@@ -472,7 +478,8 @@ TEST_CASE("CommonCli: one wording for unknown options and input files that canno
         CHECK(commoncli::inputFileError("--waiver", missing) == "--waiver '" + missing + "': cannot open file");
     }
     // It exists but cannot be read: the OS reason.
-    CHECK(commoncli::inputFileError("--sdc", path("adir")) == "--sdc '" + path("adir") + "': cannot open file: Is a directory");
+    CHECK(commoncli::inputFileError("--sdc", path("adir")) ==
+          "--sdc '" + path("adir") + "': cannot open file: Is a directory");
     CHECK(commoncli::inputFileError("--sdc", path("loop_a")) ==
           "--sdc '" + path("loop_a") + "': cannot open file: Too many levels of symbolic links");
     if (::geteuid() != 0) { // root reads a mode-000 file
@@ -495,8 +502,7 @@ TEST_CASE("CommonCli: one wording for unknown options and input files that canno
     fs::remove_all(dir);
 }
 
-TEST_CASE("CommonCli: an output directory that cannot be created is found with the options",
-          "[cli][common][wording]") {
+TEST_CASE("CommonCli: an output directory that cannot be created is found with the options", "[cli][common][wording]") {
     namespace fs = std::filesystem;
     const auto dir = fs::temp_directory_path() / ("svlens_common_cli_outdir_create_" + std::to_string(::getpid()));
     fs::remove_all(dir);
@@ -595,9 +601,9 @@ TEST_CASE("CommonCli: mode messages are reworded for svlens all", "[cli][common]
           "svlens all: error: --cdc-config 'a--sdc': bad\n");
     // Quoted text is what the user typed (a path, a value) and is kept, even
     // with an option of the mode after a space; an apostrophe opens no quote.
-    CHECK(commoncli::toAllModeMessage("svlens conn: error: --waiver 'r --expect x': cannot open file\n",
-                                      mode("conn")) ==
-          "svlens all: error: --conn-waiver 'r --expect x': cannot open file\n");
+    CHECK(
+        commoncli::toAllModeMessage("svlens conn: error: --waiver 'r --expect x': cannot open file\n", mode("conn")) ==
+        "svlens all: error: --conn-waiver 'r --expect x': cannot open file\n");
     CHECK(commoncli::toAllModeMessage("svlens metrics: error: --baseline 'it's --topk 2': bad\n", mode("metrics")) ==
           "svlens all: error: --metrics-baseline 'it's --topk 2': bad\n");
     CHECK(commoncli::toAllModeMessage("svlens cdc: error: cdc's --sdc 'x --sdc' and --waiver\n", mode("cdc")) ==
@@ -607,7 +613,8 @@ TEST_CASE("CommonCli: mode messages are reworded for svlens all", "[cli][common]
           "svlens all: warning: x.sdc:3: ignored\nsvlens all: error: --cdc-sdc 'x'\n");
 }
 
-TEST_CASE("CommonCli: one usage line per mode, and docs an installed binary can reach", "[cli][common][root-15][root-18]") {
+TEST_CASE("CommonCli: one usage line per mode, and docs an installed binary can reach",
+          "[cli][common][root-15][root-18]") {
     CHECK(commoncli::usageLine("conn") == "svlens conn [OPTIONS] --top <module> {-f <filelist> | <SV_FILES...>}");
     CHECK(commoncli::usageLine("all") ==
           "svlens all [OPTIONS] [--conn-* ...] [--cdc-* ...] [--metrics-* ...] --top <module> {-f <filelist> | "

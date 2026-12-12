@@ -121,8 +121,8 @@ struct TransformNode {
 
 // Records an unsupported or approximate construct encountered
 struct UnsupportedEvent {
-    std::string kind;        // e.g. "procedural_block", "for_loop_too_large"
-    std::string source_loc;  // "file:line" of the construct
+    std::string kind;       // e.g. "procedural_block", "for_loop_too_large"
+    std::string source_loc; // "file:line" of the construct
     // Human-readable description. Once the roots are known,
     // finishUnsupportedDetail appends the location and the affected roots
     // ("... at f.sv:12; affects roots: output:y").
@@ -196,8 +196,7 @@ struct TransformGraph {
         auto addParts = [&] {
             const std::string prefix = ref.hier_path + "[";
             for (auto it = drivers_by_value.lower_bound(prefix);
-                 it != drivers_by_value.end() && it->first.compare(0, prefix.size(), prefix) == 0;
-                 ++it)
+                 it != drivers_by_value.end() && it->first.compare(0, prefix.size(), prefix) == 0; ++it)
                 add(it->second);
         };
         const auto exact = drivers_by_value.find(ref.canonical());

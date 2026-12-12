@@ -89,8 +89,7 @@ alwaysAssignments(const testutils::cdc::InlineCompileResult& compiled) {
 
 // Compile `src`, find every AssignmentExpression in every always_ff,
 // run splitAssignmentByLHS, and return the accumulated emissions.
-std::vector<Emit> collectEmissions(const std::string& src,
-                                   const std::string& tag) {
+std::vector<Emit> collectEmissions(const std::string& src, const std::string& tag) {
     auto compiled = testutils::cdc::compileInlineSV(src, tag);
     REQUIRE(compiled);
 
@@ -437,7 +436,8 @@ TEST_CASE("splitAssignmentTargets: a copy is a target fed by one unchanged signa
                 m[0] <= n[1];
             end
         endmodule
-    )", "split_plain");
+    )",
+                                                    "split_plain");
     REQUIRE(compiled);
     std::vector<std::pair<std::string, bool>> targets;
     std::vector<std::optional<sv_cdccheck::BitSpan>> spans;
@@ -449,10 +449,24 @@ TEST_CASE("splitAssignmentTargets: a copy is a target fed by one unchanged signa
             spans.push_back(sv_cdccheck::constantBitSpan(target));
         });
     }
-    CHECK(targets == std::vector<std::pair<std::string, bool>>{
-                         {"q1", true}, {"q2", false}, {"q3", true}, {"q4", false}, {"q5", true},  {"q6", true},
-                         {"q7", false}, {"q8", false}, {"q9", false}, {"p", true},  {"p", true},   {"p", false},
-                         {"p", false},  {"p2", true},  {"p2", true},  {"r", false}, {"m", true},   {"m", false}});
+    CHECK(targets == std::vector<std::pair<std::string, bool>>{{"q1", true},
+                                                               {"q2", false},
+                                                               {"q3", true},
+                                                               {"q4", false},
+                                                               {"q5", true},
+                                                               {"q6", true},
+                                                               {"q7", false},
+                                                               {"q8", false},
+                                                               {"q9", false},
+                                                               {"p", true},
+                                                               {"p", true},
+                                                               {"p", false},
+                                                               {"p", false},
+                                                               {"p2", true},
+                                                               {"p2", true},
+                                                               {"r", false},
+                                                               {"m", true},
+                                                               {"m", false}});
     // Spans count from the LSB of the whole variable: u[0] of [0:1] is its
     // MSB, m[1][0] of [1:0][1:0] is bit 2, and a dynamic index has none.
     using sv_cdccheck::BitSpan;

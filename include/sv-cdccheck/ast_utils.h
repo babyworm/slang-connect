@@ -15,7 +15,7 @@ namespace slang::ast {
 class CallExpression;
 class EvalContext;
 class GenerateBlockSymbol;
-}
+} // namespace slang::ast
 
 namespace sv_cdccheck {
 
@@ -110,8 +110,7 @@ struct BitSpan {
 /// simple constant slice of one selects (selects may nest). nullopt for a
 /// dynamic index, an indexed part-select, an operator or an unpacked type.
 /// @p eval as for isPlainCopy.
-std::optional<BitSpan> constantBitSpan(const slang::ast::Expression& expr,
-                                       slang::ast::EvalContext* eval = nullptr);
+std::optional<BitSpan> constantBitSpan(const slang::ast::Expression& expr, slang::ast::EvalContext* eval = nullptr);
 
 /// True when writing @p rhs to @p target copies one signal unchanged: a
 /// whole variable or member fed by a plain copy (isPlainCopy), or bits of a

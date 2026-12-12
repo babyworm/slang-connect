@@ -111,8 +111,7 @@ using ModeParser = std::function<ParseResult(const std::vector<std::string>& arg
 //   Options parse(int argc, const char* const* argv, std::vector<std::string>& compilationArgs)
 // where compilationArgs[0] is a program name and Options has `parseError`.
 template <class Options>
-ModeParser makeModeParser(Options (*parse)(int, const char* const*, std::vector<std::string>&),
-                          std::string program) {
+ModeParser makeModeParser(Options (*parse)(int, const char* const*, std::vector<std::string>&), std::string program) {
     return [parse, program = std::move(program)](const std::vector<std::string>& args) {
         std::vector<const char*> argv{program.c_str()};
         for (const auto& arg : args)

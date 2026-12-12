@@ -80,7 +80,8 @@ struct ReportContext {
 
 std::string ioError(std::string_view what, const fs::path& file) {
     std::string message = fmt::format("{} '{}'", what, file.string());
-    if (errno != 0) message += fmt::format(": {}", std::strerror(errno));
+    if (errno != 0)
+        message += fmt::format(": {}", std::strerror(errno));
     return message;
 }
 
@@ -97,7 +98,8 @@ bool openReport(std::ofstream& ofs, const fs::path& file, std::string& error) {
 // Flushes and closes; a write that failed at any point (disk full, I/O error)
 // leaves the stream failed, so it is reported here rather than ignored.
 bool closeReport(std::ofstream& ofs, const fs::path& file, std::string& error) {
-    if (ofs) ofs.flush();
+    if (ofs)
+        ofs.flush();
     const bool failed = !ofs;
     ofs.close();
     if (failed || ofs.fail()) {
@@ -236,7 +238,8 @@ bool writeJsonReport(const fs::path& file, const ReportContext& ctx, std::string
         ofs << "      \"source_ffs\": " << r.cone.source_ff_count << ",\n";
         ofs << "      \"approximate\": " << jsonBool(r.cone.approximate) << "\n";
         ofs << "    }";
-        if (i + 1 < listed.size()) ofs << ",";
+        if (i + 1 < listed.size())
+            ofs << ",";
         ofs << "\n";
     }
     ofs << "  ],\n";
@@ -363,7 +366,8 @@ bool writeJsonReport(const fs::path& file, const ReportContext& ctx, std::string
             }
             ofs << "      ]\n";
             ofs << "    }";
-            if (i + 1 < listed.size()) ofs << ",";
+            if (i + 1 < listed.size())
+                ofs << ",";
             ofs << "\n";
         }
         ofs << "  ]";
@@ -399,15 +403,21 @@ bool writeJsonReport(const fs::path& file, const ReportContext& ctx, std::string
     return closeReport(ofs, file, error);
 }
 
-std::string signedDelta(int32_t v) { return fmt::format("{:+d}", v); }
+std::string signedDelta(int32_t v) {
+    return fmt::format("{:+d}", v);
+}
 
 const char* diffStatus(const RootDiff& rd) {
-    if (rd.is_new) return rd.regression ? "new (regression)" : "new";
-    if (rd.is_removed) return "removed (improvement)";
+    if (rd.is_new)
+        return rd.regression ? "new (regression)" : "new";
+    if (rd.is_removed)
+        return "removed (improvement)";
     if (rd.became_approximate)
         return "regression (became approximate)";
-    if (rd.regression) return "regression";
-    if (rd.improvement) return "improvement";
+    if (rd.regression)
+        return "regression";
+    if (rd.improvement)
+        return "improvement";
     return "changed";
 }
 
@@ -447,8 +457,8 @@ bool writeMarkdownReport(const fs::path& file, const ReportContext& ctx, std::st
     // Roots table (limited by --topk)
     ofs << "## Roots\n\n";
     if (ctx.truncated())
-        ofs << "Top " << ctx.listed.size() << " of " << results.size()
-            << " roots by raw transform count (--topk " << opts.topK << ").\n\n";
+        ofs << "Top " << ctx.listed.size() << " of " << results.size() << " roots by raw transform count (--topk "
+            << opts.topK << ").\n\n";
     ofs << "| Root | Kind | Raw | Depth | Max fanout | Gate cost proxy | Normalized | Inputs | FFs | Approx |\n";
     ofs << "|---|---|---|---|---|---|---|---|---|---|\n";
     for (auto* rp : ctx.listed) {
@@ -515,8 +525,7 @@ bool writeMarkdownReport(const fs::path& file, const ReportContext& ctx, std::st
         ofs << "Approximate roots are lower bounds. Up to " << kMaxExamples
             << " examples per kind, each with its location and the roots it affects:\n\n";
         for (auto& [kind, agg] : aggregateUnsupported(graph)) {
-            ofs << "- **" << kind << "**: " << agg.count
-                << (agg.count == 1 ? " occurrence" : " occurrences") << "\n";
+            ofs << "- **" << kind << "**: " << agg.count << (agg.count == 1 ? " occurrence" : " occurrences") << "\n";
             for (auto& ex : agg.examples)
                 ofs << "  - " << ex << "\n";
             if (agg.count > agg.examples.size())
@@ -528,12 +537,11 @@ bool writeMarkdownReport(const fs::path& file, const ReportContext& ctx, std::st
     // Detail that only the JSON report carries
     if (opts.emitCones || opts.emitRawGraph) {
         ofs << "## Cone and Graph Detail\n\n";
-        const char* what =
-            opts.emitCones && opts.emitRawGraph
-                ? "Per-root cone detail (--emit-cones) and the raw transform graph "
-                  "(--emit-raw-graph) are"
-            : opts.emitCones ? "Per-root cone detail (--emit-cones) is"
-                             : "The raw transform graph (--emit-raw-graph) is";
+        const char* what = opts.emitCones && opts.emitRawGraph
+                               ? "Per-root cone detail (--emit-cones) and the raw transform graph "
+                                 "(--emit-raw-graph) are"
+                           : opts.emitCones ? "Per-root cone detail (--emit-cones) is"
+                                            : "The raw transform graph (--emit-raw-graph) is";
         ofs << what << " written only to the JSON report";
         if (ctx.jsonWritten)
             ofs << ": see `metrics_report.json` in this directory.\n\n";
@@ -547,8 +555,7 @@ bool writeMarkdownReport(const fs::path& file, const ReportContext& ctx, std::st
 
 // The roots --topk keeps: the N largest raw transform counts, ties broken by
 // root_kind then root_id, returned in report order.
-std::vector<const RootResult*> selectListedRoots(const std::vector<RootResult>& results,
-                                                 int topK) {
+std::vector<const RootResult*> selectListedRoots(const std::vector<RootResult>& results, int topK) {
     std::vector<size_t> order(results.size());
     std::iota(order.begin(), order.end(), size_t{0});
     if (topK > 0 && results.size() > static_cast<size_t>(topK)) {
@@ -567,28 +574,25 @@ std::vector<const RootResult*> selectListedRoots(const std::vector<RootResult>& 
     return listed;
 }
 
-void printRunSummary(const MetricsCliOptions& opts,
-                     size_t rootCount,
-                     size_t listedCount,
-                     size_t nodeCount,
-                     const BaselineDiffResult& diff,
-                     const std::vector<fs::path>& written) {
+void printRunSummary(const MetricsCliOptions& opts, size_t rootCount, size_t listedCount, size_t nodeCount,
+                     const BaselineDiffResult& diff, const std::vector<fs::path>& written) {
     std::string topk;
     if (listedCount < rootCount)
         topk = fmt::format("; reports list the top {} (--topk {})", listedCount, opts.topK);
-    fmt::print("Metrics analysis complete: {} roots analyzed, {} transform nodes extracted{}\n",
-               rootCount, nodeCount, topk);
+    fmt::print("Metrics analysis complete: {} roots analyzed, {} transform nodes extracted{}\n", rootCount, nodeCount,
+               topk);
 
     if (diff.has_baseline) {
         fmt::print("Baseline comparison: {} regressions, {} improvements, raw delta {} "
                    "vs {} ({} matched, {} new, {} removed roots)\n",
-                   diff.regressions, diff.improvements, signedDelta(diff.total_raw_delta),
-                   diff.baseline_path, diff.matched_roots, diff.new_roots, diff.removed_roots);
+                   diff.regressions, diff.improvements, signedDelta(diff.total_raw_delta), diff.baseline_path,
+                   diff.matched_roots, diff.new_roots, diff.removed_roots);
         if (!opts.quiet) {
             constexpr uint32_t kMaxListed = 20;
             uint32_t shown = 0;
             for (auto& rd : diff.root_diffs) {
-                if (!rd.regression) continue;
+                if (!rd.regression)
+                    continue;
                 if (shown++ == kMaxListed) {
                     fmt::print("  ... {} more regressions in the report's baseline diff\n",
                                diff.regressions - kMaxListed);
@@ -611,8 +615,7 @@ void printRunSummary(const MetricsCliOptions& opts,
 
 // Extraction, analysis, report writing and the regression gate. `baseline`
 // was loaded and checked by the caller (null when no --baseline was given).
-int runMetricsAnalysis(slang::ast::Compilation& compilation,
-                       const MetricsCliOptions& opts,
+int runMetricsAnalysis(slang::ast::Compilation& compilation, const MetricsCliOptions& opts,
                        const BaselineReport* baseline) {
     auto* topInst = compilation.getRoot().topInstances.empty()
                         ? nullptr
@@ -626,8 +629,7 @@ int runMetricsAnalysis(slang::ast::Compilation& compilation,
     }
 
     if (!topInst || topInst->name != opts.topModule) {
-        printMetricsError(fmt::format("top module '{}' not found in the elaborated design",
-                                      opts.topModule));
+        printMetricsError(fmt::format("top module '{}' not found in the elaborated design", opts.topModule));
         return commoncli::kToolErrorExit;
     }
 
@@ -649,8 +651,8 @@ int runMetricsAnalysis(slang::ast::Compilation& compilation,
     for (auto& root : graph.roots) {
         const bool isOutput = (root.kind == ValueRef::Port);
         const bool isFfD = (root.kind == ValueRef::FfDSink);
-        const bool selected = opts.roots == "all" || (opts.roots == "outputs" && isOutput) ||
-                              (opts.roots == "ffd" && isFfD);
+        const bool selected =
+            opts.roots == "all" || (opts.roots == "outputs" && isOutput) || (opts.roots == "ffd" && isFfD);
         if (!selected && !isFfD)
             continue;
 
@@ -658,17 +660,16 @@ int runMetricsAnalysis(slang::ast::Compilation& compilation,
         rr.root_id = root.base_name;
         rr.root_kind = isOutput ? "output" : "ff_d";
         rr.cone = coneAnalyzer.analyzeCone(root);
-        rr.norm = normalizeCone(graph, rr.cone.cone_nodes, opts.normalizeBitLanes,
-                                opts.laneMinWidth);
+        rr.norm = normalizeCone(graph, rr.cone.cone_nodes, opts.normalizeBitLanes, opts.laneMinWidth);
         (selected ? results : ffdForPathsOnly).push_back(std::move(rr));
     }
 
     // Sort results for deterministic output: root_kind, then root_id.
-    std::stable_sort(results.begin(), results.end(),
-                     [](const RootResult& a, const RootResult& b) {
-                         if (a.root_kind != b.root_kind) return a.root_kind < b.root_kind;
-                         return a.root_id < b.root_id;
-                     });
+    std::stable_sort(results.begin(), results.end(), [](const RootResult& a, const RootResult& b) {
+        if (a.root_kind != b.root_kind)
+            return a.root_kind < b.root_kind;
+        return a.root_id < b.root_id;
+    });
 
     // Step 3: a cone cut by --max-depth is approximate; say where and which
     // roots, like any other cause of an approximate cone.
@@ -677,8 +678,8 @@ int runMetricsAnalysis(slang::ast::Compilation& compilation,
         for (const auto* list : {&results, &ffdForPathsOnly})
             for (auto& r : *list)
                 if (r.cone.depth_limited)
-                    cutRoots[graph.nodes[static_cast<size_t>(r.cone.depth_cut_node)].source_loc]
-                        .push_back(r.root_kind + ":" + r.root_id);
+                    cutRoots[graph.nodes[static_cast<size_t>(r.cone.depth_cut_node)].source_loc].push_back(
+                        r.root_kind + ":" + r.root_id);
         for (auto& [loc, roots] : cutRoots) {
             UnsupportedEvent evt;
             evt.kind = "depth_limit";
@@ -725,9 +726,7 @@ int runMetricsAnalysis(slang::ast::Compilation& compilation,
                 fp.normalized_comb_count = coneIt->second->norm.normalized_count;
                 fp.path = dCone.signal_chain;
                 fp.approximate = dCone.approximate;
-                fp.sync_type = dCone.approximate     ? "unknown"
-                               : fp.has_comb_logic   ? "combinational"
-                                                     : "direct";
+                fp.sync_type = dCone.approximate ? "unknown" : fp.has_comb_logic ? "combinational" : "direct";
                 fp.provenance_level = dCone.approximate ? "partial_slice" : "provenance_backed";
                 ffPaths.push_back(std::move(fp));
             }
@@ -760,8 +759,7 @@ int runMetricsAnalysis(slang::ast::Compilation& compilation,
     // line is printed for it and the run exits 255.
     std::vector<fs::path> written;
     std::string error;
-    ReportContext ctx{opts.topModule, results, listed, ffPaths, graph, diff, opts,
-                      wantsJsonReport(opts)};
+    ReportContext ctx{opts.topModule, results, listed, ffPaths, graph, diff, opts, wantsJsonReport(opts)};
     if (wantsJsonReport(opts)) {
         auto file = fs::path(opts.outputDir) / "metrics_report.json";
         if (!writeJsonReport(file, ctx, error)) {
@@ -815,14 +813,12 @@ bool loadBaselineForRun(const MetricsCliOptions& opts, BaselineReport& baseline)
     return true;
 }
 
-int runMetricsWithCompilation(slang::ast::Compilation& compilation,
-                              const MetricsCliOptions& opts,
+int runMetricsWithCompilation(slang::ast::Compilation& compilation, const MetricsCliOptions& opts,
                               const BaselineReport* baseline) {
     return runMetricsAnalysis(compilation, opts, baseline);
 }
 
-int runMetricsWithCompilation(slang::ast::Compilation& compilation,
-                              const MetricsCliOptions& opts) {
+int runMetricsWithCompilation(slang::ast::Compilation& compilation, const MetricsCliOptions& opts) {
     BaselineReport baseline;
     if (!loadBaselineForRun(opts, baseline))
         return commoncli::kToolErrorExit;
@@ -858,6 +854,5 @@ int runMetricsMain(int argc, char* argv[]) {
         return commoncli::kToolErrorExit;
     }
 
-    return metrics::runMetricsAnalysis(session.compilation(), opts,
-                                       opts.baselineFile.empty() ? nullptr : &baseline);
+    return metrics::runMetricsAnalysis(session.compilation(), opts, opts.baselineFile.empty() ? nullptr : &baseline);
 }

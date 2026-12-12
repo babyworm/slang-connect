@@ -85,8 +85,7 @@ TEST_CASE("CDC usage: DOT paints only unsynchronized crossings red", "[cdc][repo
     DotFixture fx;
     fx.crossing("VIOLATION-1", ViolationCategory::Violation, SyncType::None, fx.ff("top.a_q", fx.a),
                 fx.ff("top.b_q", fx.b));
-    fx.crossing("INFO-1", ViolationCategory::Info, SyncType::TwoFF, fx.ff("top.a_s", fx.a),
-                fx.ff("top.sync1", fx.b));
+    fx.crossing("INFO-1", ViolationCategory::Info, SyncType::TwoFF, fx.ff("top.a_s", fx.a), fx.ff("top.sync1", fx.b));
     ReportGenerator generator(fx.result);
     const auto path = fs::temp_directory_path() / ("svlens_usage_" + std::to_string(::getpid()) + ".dot");
     REQUIRE(generator.generateDOT(path));
@@ -160,8 +159,7 @@ TEST_CASE("CDC usage: waived crossings carry provenance; Markdown shows the sync
     ReportGenerator generator(fx.result);
     const auto json = jsonOf(generator);
     CHECK(json.find("\"waiver\": {\"id\": \"W-7\", \"source\": \"waiver_file\", \"crossing\": "
-                          "\"top.a_q -> top.b_*\", \"reason\": \"quasi-static\", \"owner\": \"alice\"") !=
-          std::string::npos);
+                    "\"top.a_q -> top.b_*\", \"reason\": \"quasi-static\", \"owner\": \"alice\"") != std::string::npos);
     CHECK(json.find("\"original_id\": \"VIOLATION-1\"") != std::string::npos);
     CHECK(json.find("\"unused_waivers\": [{\"waiver_id\": \"W-STALE\"") != std::string::npos);
 

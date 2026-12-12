@@ -72,9 +72,7 @@ const slang::ast::Expression& runtimeDriver(const slang::ast::Expression& expr) 
 bool isCombDriverExpr(const slang::ast::Expression& expr) {
     using EK = slang::ast::ExpressionKind;
     const auto& driver = runtimeDriver(expr);
-    return driver.kind == EK::ConditionalOp ||
-           driver.kind == EK::BinaryOp ||
-           driver.kind == EK::UnaryOp;
+    return driver.kind == EK::ConditionalOp || driver.kind == EK::BinaryOp || driver.kind == EK::UnaryOp;
 }
 
 // `sel ? a : b` with a runtime select (through implicit conversions): the
@@ -101,10 +99,8 @@ const slang::ast::Symbol* outputConnectionSymbol(const slang::ast::PortConnectio
 // (continuous assign or net initializer), directly or through a nested
 // instance output. Registered glitch-free mux cells are trusted, as are
 // recognized clock gates and PLLs, which have their own clock modelling.
-bool childDrivesPortCombinationally(const slang::ast::InstanceSymbol& child,
-                                    const slang::ast::PortSymbol& port,
-                                    const std::unordered_set<std::string>& safe_mux_cells,
-                                    int depth) {
+bool childDrivesPortCombinationally(const slang::ast::InstanceSymbol& child, const slang::ast::PortSymbol& port,
+                                    const std::unordered_set<std::string>& safe_mux_cells, int depth) {
     if (depth > 32)
         return false;
     const std::string def_name(child.getDefinition().name);
@@ -213,8 +209,7 @@ void scanInstanceForUnsafeClockDrivers(
             // honour it. Same for Primary (top-port) clocks -- if a
             // continuous assign drives a top port that's a degenerate
             // case outside this rule's scope.
-            if (src->type == ClockSource::Type::Generated ||
-                src->type == ClockSource::Type::Primary)
+            if (src->type == ClockSource::Type::Generated || src->type == ClockSource::Type::Primary)
                 continue;
             src->is_unsafe_comb_clock = true;
         }
@@ -250,16 +245,21 @@ void scanInstanceForUnsafeClockDrivers(
     // assign. Registered glitch-free mux cells (--glitch-free-mux-cell /
     // --cdc-config) are the trusted exception.
     for (auto& member : instanceMembers(inst.body)) {
-        if (member.kind != slang::ast::SymbolKind::Instance) continue;
+        if (member.kind != slang::ast::SymbolKind::Instance)
+            continue;
         auto& child = member.as<slang::ast::InstanceSymbol>();
         for (auto* conn : child.getPortConnections()) {
-            if (!conn || conn->port.kind != slang::ast::SymbolKind::Port) continue;
+            if (!conn || conn->port.kind != slang::ast::SymbolKind::Port)
+                continue;
             auto& port_sym = conn->port.as<slang::ast::PortSymbol>();
-            if (port_sym.direction != slang::ast::ArgumentDirection::Out) continue;
+            if (port_sym.direction != slang::ast::ArgumentDirection::Out)
+                continue;
             const auto* driven = outputConnectionSymbol(*conn);
-            if (!driven) continue;
+            if (!driven)
+                continue;
             const std::string wire(driven->name);
-            if (!clock_signals.count(wire) || safe_driven_wires.count(wire)) continue;
+            if (!clock_signals.count(wire) || safe_driven_wires.count(wire))
+                continue;
             if (childDrivesPortCombinationally(child, port_sym, safe_mux_cells, 0))
                 markUnsafe(wire);
         }
@@ -315,8 +315,7 @@ std::vector<SdcDiagnostic> ClockTreeAnalyzer::checkSdcTargets() const {
 
         // "name[1][2]" -> base "name", indices {1, 2}; nullopt when an index
         // is not a plain integer (a parameter name, a range, ...).
-        auto splitIndices = [](const std::string& part,
-                               std::string& base) -> std::optional<std::vector<int32_t>> {
+        auto splitIndices = [](const std::string& part, std::string& base) -> std::optional<std::vector<int32_t>> {
             std::vector<int32_t> indices;
             const auto bracket = part.find('[');
             base = part.substr(0, bracket);
@@ -386,8 +385,8 @@ std::vector<SdcDiagnostic> ClockTreeAnalyzer::checkSdcTargets() const {
             return std::nullopt;
         return false;
     };
-    auto check = [&](const char* command, const std::string& name, const std::string& kind,
-                     const std::string& target, size_t line) {
+    auto check = [&](const char* command, const std::string& name, const std::string& kind, const std::string& target,
+                     size_t line) {
         // Wildcards and unparsed selectors are outside the static subset; the
         // parser keeps them verbatim, so only plain object names are checked.
         if (target.empty() || kind.empty() || target.front() == '[' ||

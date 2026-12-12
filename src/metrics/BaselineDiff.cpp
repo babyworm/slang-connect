@@ -31,7 +31,8 @@ struct JsonValue {
 
     const JsonValue* member(std::string_view key) const {
         for (auto& [k, v] : members)
-            if (k == key) return &v;
+            if (k == key)
+                return &v;
         return nullptr;
     }
 };
@@ -44,13 +45,16 @@ public:
     explicit JsonReader(std::string_view text) : s_(text) {}
 
     bool readDocument(JsonValue& out, const std::vector<std::string_view>& keep) {
-        if (s_.substr(0, 3) == "\xEF\xBB\xBF") pos_ = 3; // tolerate a UTF-8 BOM
+        if (s_.substr(0, 3) == "\xEF\xBB\xBF")
+            pos_ = 3; // tolerate a UTF-8 BOM
         skipWs();
         // A top-level value that is not an object is syntax-checked but not
         // kept; the caller sees Kind::Null and reports "not a metrics report".
-        if (peek('{') ? !object(&out, 0, &keep) : !value(nullptr, 0)) return false;
+        if (peek('{') ? !object(&out, 0, &keep) : !value(nullptr, 0))
+            return false;
         skipWs();
-        if (pos_ != s_.size()) return fail("unexpected characters after the JSON value");
+        if (pos_ != s_.size())
+            return fail("unexpected characters after the JSON value");
         return true;
     }
 
@@ -65,58 +69,79 @@ private:
     bool peek(char c) const { return pos_ < s_.size() && s_[pos_] == c; }
 
     void skipWs() {
-        while (pos_ < s_.size() &&
-               (s_[pos_] == ' ' || s_[pos_] == '\t' || s_[pos_] == '\n' || s_[pos_] == '\r'))
+        while (pos_ < s_.size() && (s_[pos_] == ' ' || s_[pos_] == '\t' || s_[pos_] == '\n' || s_[pos_] == '\r'))
             ++pos_;
     }
 
     bool fail(std::string_view what) {
         size_t line = 1, col = 1;
         for (size_t i = 0; i < pos_ && i < s_.size(); ++i) {
-            if (s_[i] == '\n') { ++line; col = 1; }
-            else ++col;
+            if (s_[i] == '\n') {
+                ++line;
+                col = 1;
+            } else
+                ++col;
         }
-        error_ = std::string(what) + " at line " + std::to_string(line) +
-                 ", column " + std::to_string(col);
+        error_ = std::string(what) + " at line " + std::to_string(line) + ", column " + std::to_string(col);
         return false;
     }
 
     bool value(JsonValue* out, int depth) {
-        if (depth > kMaxDepth) return fail("nesting too deep");
+        if (depth > kMaxDepth)
+            return fail("nesting too deep");
         skipWs();
-        if (pos_ >= s_.size()) return fail("unexpected end of input");
+        if (pos_ >= s_.size())
+            return fail("unexpected end of input");
         switch (s_[pos_]) {
-            case '{': return object(out, depth, nullptr);
-            case '[': return array(out, depth);
-            case '"':
-                if (out) out->kind = JsonValue::Kind::String;
-                return string(out ? &out->text : nullptr);
-            case 't': return literal("true", out, JsonValue::Kind::Bool, true);
-            case 'f': return literal("false", out, JsonValue::Kind::Bool, false);
-            case 'n': return literal("null", out, JsonValue::Kind::Null, false);
-            default: return number(out);
+        case '{':
+            return object(out, depth, nullptr);
+        case '[':
+            return array(out, depth);
+        case '"':
+            if (out)
+                out->kind = JsonValue::Kind::String;
+            return string(out ? &out->text : nullptr);
+        case 't':
+            return literal("true", out, JsonValue::Kind::Bool, true);
+        case 'f':
+            return literal("false", out, JsonValue::Kind::Bool, false);
+        case 'n':
+            return literal("null", out, JsonValue::Kind::Null, false);
+        default:
+            return number(out);
         }
     }
 
     bool literal(std::string_view word, JsonValue* out, JsonValue::Kind kind, bool b) {
-        if (s_.substr(pos_, word.size()) != word) return fail("invalid literal");
+        if (s_.substr(pos_, word.size()) != word)
+            return fail("invalid literal");
         pos_ += word.size();
-        if (out) { out->kind = kind; out->boolean = b; }
+        if (out) {
+            out->kind = kind;
+            out->boolean = b;
+        }
         return true;
     }
 
     bool object(JsonValue* out, int depth, const std::vector<std::string_view>* keep) {
         ++pos_; // '{'
-        if (out) out->kind = JsonValue::Kind::Object;
+        if (out)
+            out->kind = JsonValue::Kind::Object;
         skipWs();
-        if (peek('}')) { ++pos_; return true; }
+        if (peek('}')) {
+            ++pos_;
+            return true;
+        }
         while (true) {
             skipWs();
-            if (!peek('"')) return fail("expected a quoted member name");
+            if (!peek('"'))
+                return fail("expected a quoted member name");
             std::string key;
-            if (!string(&key)) return false;
+            if (!string(&key))
+                return false;
             skipWs();
-            if (!peek(':')) return fail("expected ':' after a member name");
+            if (!peek(':'))
+                return fail("expected ':' after a member name");
             ++pos_;
             JsonValue* child = nullptr;
             bool wanted = out && (!keep || std::find(keep->begin(), keep->end(), key) != keep->end());
@@ -124,43 +149,66 @@ private:
                 out->members.emplace_back(std::move(key), JsonValue{});
                 child = &out->members.back().second;
             }
-            if (!value(child, depth + 1)) return false;
+            if (!value(child, depth + 1))
+                return false;
             skipWs();
-            if (peek(',')) { ++pos_; continue; }
-            if (peek('}')) { ++pos_; return true; }
+            if (peek(',')) {
+                ++pos_;
+                continue;
+            }
+            if (peek('}')) {
+                ++pos_;
+                return true;
+            }
             return fail("expected ',' or '}' in an object");
         }
     }
 
     bool array(JsonValue* out, int depth) {
         ++pos_; // '['
-        if (out) out->kind = JsonValue::Kind::Array;
+        if (out)
+            out->kind = JsonValue::Kind::Array;
         skipWs();
-        if (peek(']')) { ++pos_; return true; }
+        if (peek(']')) {
+            ++pos_;
+            return true;
+        }
         while (true) {
             JsonValue* child = nullptr;
             if (out) {
                 out->items.emplace_back();
                 child = &out->items.back();
             }
-            if (!value(child, depth + 1)) return false;
+            if (!value(child, depth + 1))
+                return false;
             skipWs();
-            if (peek(',')) { ++pos_; continue; }
-            if (peek(']')) { ++pos_; return true; }
+            if (peek(',')) {
+                ++pos_;
+                continue;
+            }
+            if (peek(']')) {
+                ++pos_;
+                return true;
+            }
             return fail("expected ',' or ']' in an array");
         }
     }
 
     bool hex4(uint32_t& cp) {
-        if (pos_ + 4 > s_.size()) return fail("truncated \\u escape");
+        if (pos_ + 4 > s_.size())
+            return fail("truncated \\u escape");
         cp = 0;
         for (int k = 0; k < 4; ++k) {
             char h = s_[pos_++];
             cp <<= 4;
-            if (h >= '0' && h <= '9') cp |= static_cast<uint32_t>(h - '0');
-            else if (h >= 'a' && h <= 'f') cp |= static_cast<uint32_t>(h - 'a' + 10);
-            else if (h >= 'A' && h <= 'F') cp |= static_cast<uint32_t>(h - 'A' + 10);
-            else return fail("invalid \\u escape");
+            if (h >= '0' && h <= '9')
+                cp |= static_cast<uint32_t>(h - '0');
+            else if (h >= 'a' && h <= 'f')
+                cp |= static_cast<uint32_t>(h - 'a' + 10);
+            else if (h >= 'A' && h <= 'F')
+                cp |= static_cast<uint32_t>(h - 'A' + 10);
+            else
+                return fail("invalid \\u escape");
         }
         return true;
     }
@@ -186,45 +234,73 @@ private:
     bool string(std::string* out) {
         ++pos_; // opening quote
         while (true) {
-            if (pos_ >= s_.size()) return fail("unterminated string");
+            if (pos_ >= s_.size())
+                return fail("unterminated string");
             char c = s_[pos_++];
-            if (c == '"') return true;
-            if (static_cast<unsigned char>(c) < 0x20) return fail("control character in a string");
+            if (c == '"')
+                return true;
+            if (static_cast<unsigned char>(c) < 0x20)
+                return fail("control character in a string");
             if (c != '\\') {
-                if (out) *out += c;
+                if (out)
+                    *out += c;
                 continue;
             }
-            if (pos_ >= s_.size()) return fail("unterminated string");
+            if (pos_ >= s_.size())
+                return fail("unterminated string");
             char e = s_[pos_++];
             char decoded = 0;
             switch (e) {
-                case '"': decoded = '"'; break;
-                case '\\': decoded = '\\'; break;
-                case '/': decoded = '/'; break;
-                case 'b': decoded = '\b'; break;
-                case 'f': decoded = '\f'; break;
-                case 'n': decoded = '\n'; break;
-                case 'r': decoded = '\r'; break;
-                case 't': decoded = '\t'; break;
-                case 'u': {
-                    uint32_t cp = 0;
-                    if (!hex4(cp)) return false;
-                    if (cp >= 0xD800 && cp <= 0xDBFF) {
-                        uint32_t lo = 0;
-                        if (s_.substr(pos_, 2) != "\\u") return fail("unpaired surrogate in \\u escape");
-                        pos_ += 2;
-                        if (!hex4(lo)) return false;
-                        if (lo < 0xDC00 || lo > 0xDFFF) return fail("unpaired surrogate in \\u escape");
-                        cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
-                    } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+            case '"':
+                decoded = '"';
+                break;
+            case '\\':
+                decoded = '\\';
+                break;
+            case '/':
+                decoded = '/';
+                break;
+            case 'b':
+                decoded = '\b';
+                break;
+            case 'f':
+                decoded = '\f';
+                break;
+            case 'n':
+                decoded = '\n';
+                break;
+            case 'r':
+                decoded = '\r';
+                break;
+            case 't':
+                decoded = '\t';
+                break;
+            case 'u': {
+                uint32_t cp = 0;
+                if (!hex4(cp))
+                    return false;
+                if (cp >= 0xD800 && cp <= 0xDBFF) {
+                    uint32_t lo = 0;
+                    if (s_.substr(pos_, 2) != "\\u")
                         return fail("unpaired surrogate in \\u escape");
-                    }
-                    if (out) appendUtf8(*out, cp);
-                    continue;
+                    pos_ += 2;
+                    if (!hex4(lo))
+                        return false;
+                    if (lo < 0xDC00 || lo > 0xDFFF)
+                        return fail("unpaired surrogate in \\u escape");
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+                    return fail("unpaired surrogate in \\u escape");
                 }
-                default: return fail("invalid escape in a string");
+                if (out)
+                    appendUtf8(*out, cp);
+                continue;
             }
-            if (out) *out += decoded;
+            default:
+                return fail("invalid escape in a string");
+            }
+            if (out)
+                *out += decoded;
         }
     }
 
@@ -232,25 +308,32 @@ private:
 
     bool number(JsonValue* out) {
         size_t start = pos_;
-        if (peek('-')) ++pos_;
+        if (peek('-'))
+            ++pos_;
         if (peek('0')) {
             ++pos_;
         } else if (pos_ < s_.size() && isDigit(s_[pos_])) {
-            while (pos_ < s_.size() && isDigit(s_[pos_])) ++pos_;
+            while (pos_ < s_.size() && isDigit(s_[pos_]))
+                ++pos_;
         } else {
             pos_ = start;
             return fail("unexpected character");
         }
         if (peek('.')) {
             ++pos_;
-            if (pos_ >= s_.size() || !isDigit(s_[pos_])) return fail("invalid number");
-            while (pos_ < s_.size() && isDigit(s_[pos_])) ++pos_;
+            if (pos_ >= s_.size() || !isDigit(s_[pos_]))
+                return fail("invalid number");
+            while (pos_ < s_.size() && isDigit(s_[pos_]))
+                ++pos_;
         }
         if (peek('e') || peek('E')) {
             ++pos_;
-            if (peek('+') || peek('-')) ++pos_;
-            if (pos_ >= s_.size() || !isDigit(s_[pos_])) return fail("invalid number");
-            while (pos_ < s_.size() && isDigit(s_[pos_])) ++pos_;
+            if (peek('+') || peek('-'))
+                ++pos_;
+            if (pos_ >= s_.size() || !isDigit(s_[pos_]))
+                return fail("invalid number");
+            while (pos_ < s_.size() && isDigit(s_[pos_]))
+                ++pos_;
         }
         if (out) {
             out->kind = JsonValue::Kind::Number;
@@ -262,9 +345,11 @@ private:
 
 bool readCount(const JsonValue& obj, std::string_view key, uint64_t limit, uint64_t& out) {
     auto* v = obj.member(key);
-    if (!v || v->kind != JsonValue::Kind::Number) return false;
+    if (!v || v->kind != JsonValue::Kind::Number)
+        return false;
     double n = v->number;
-    if (!(n >= 0) || n != std::floor(n) || n > static_cast<double>(limit)) return false;
+    if (!(n >= 0) || n != std::floor(n) || n > static_cast<double>(limit))
+        return false;
     out = static_cast<uint64_t>(n);
     return true;
 }
@@ -285,7 +370,10 @@ bool readRoot(const JsonValue& item, size_t index, RootMetrics& root, std::strin
     root.root_id = item.member("root_id")->text;
     root.root_kind = item.member("root_kind")->text;
 
-    struct Field { const char* name; uint32_t* dest; };
+    struct Field {
+        const char* name;
+        uint32_t* dest;
+    };
     const Field fields[] = {
         {"raw_node_count", &root.raw_node_count},
         {"logic_depth_est", &root.logic_depth_est},
@@ -312,7 +400,9 @@ bool readRoot(const JsonValue& item, size_t index, RootMetrics& root, std::strin
     return true;
 }
 
-std::string rootKey(const RootMetrics& r) { return r.root_kind + "/" + r.root_id; }
+std::string rootKey(const RootMetrics& r) {
+    return r.root_kind + "/" + r.root_id;
+}
 
 } // anonymous namespace
 
@@ -379,9 +469,8 @@ bool loadBaselineReport(const std::string& path, BaselineReport& out, std::strin
     auto* version = doc.member("version");
     auto* roots = doc.member("roots");
     auto* summary = doc.member("summary");
-    if (!version || version->kind != JsonValue::Kind::String || !roots ||
-        roots->kind != JsonValue::Kind::Array || !summary ||
-        summary->kind != JsonValue::Kind::Object) {
+    if (!version || version->kind != JsonValue::Kind::String || !roots || roots->kind != JsonValue::Kind::Array ||
+        !summary || summary->kind != JsonValue::Kind::Object) {
         error = "not a metrics report (expected \"version\", \"summary\" and a \"roots\" array, "
                 "as written by 'svlens metrics')";
         return false;
@@ -407,8 +496,8 @@ bool loadBaselineReport(const std::string& path, BaselineReport& out, std::strin
             return false;
         }
         if (auto [it, fresh] = seen.emplace(rootKey(r), i); !fresh) {
-            error = "roots[" + std::to_string(it->second) + "] and roots[" + std::to_string(i) +
-                    "] are both " + r.root_kind + " '" + r.root_id +
+            error = "roots[" + std::to_string(it->second) + "] and roots[" + std::to_string(i) + "] are both " +
+                    r.root_kind + " '" + r.root_id +
                     "', so roots cannot be matched; this baseline was written by an older "
                     "svlens (0.3.x names roots by leaf signal), regenerate it with this version";
             return false;
@@ -450,13 +539,12 @@ std::string baselineComparabilityError(const BaselineReport& baseline, std::stri
     if (baseline.roots_truncated) {
         std::string how = baseline.topk > 0 ? "--topk " + std::to_string(baseline.topk) : "--topk";
         return "lists only " + std::to_string(baseline.roots.size()) + " of " +
-               std::to_string(baseline.cones_analyzed) + " roots because it was written with " +
-               how + "; regenerate the baseline without --topk";
+               std::to_string(baseline.cones_analyzed) + " roots because it was written with " + how +
+               "; regenerate the baseline without --topk";
     }
     if (!baseline.root_selection.empty() && baseline.root_selection != rootSelection) {
-        return "was written with --roots " + baseline.root_selection +
-               " but this run uses --roots " + std::string(rootSelection) +
-               "; compare runs that use the same --roots";
+        return "was written with --roots " + baseline.root_selection + " but this run uses --roots " +
+               std::string(rootSelection) + "; compare runs that use the same --roots";
     }
     // "--max-depth 1"; a boolean option is the flag or its --no- form.
     auto shown = [](const RunOption& o, const std::string& value) {
@@ -503,8 +591,7 @@ std::vector<std::string> baselineWarnings(const BaselineReport& baseline, const 
     return warnings;
 }
 
-BaselineDiffResult computeBaselineDiff(const BaselineReport& baseline,
-                                       const std::vector<RootMetrics>& currentRoots) {
+BaselineDiffResult computeBaselineDiff(const BaselineReport& baseline, const std::vector<RootMetrics>& currentRoots) {
     BaselineDiffResult result;
     result.has_baseline = true;
     result.baseline_path = baseline.path;
@@ -533,10 +620,8 @@ BaselineDiffResult computeBaselineDiff(const BaselineReport& baseline,
             ++result.new_roots;
         } else {
             const RootMetrics& base = *it->second[used++];
-            diff.raw_delta = static_cast<int32_t>(cur.raw_node_count) -
-                             static_cast<int32_t>(base.raw_node_count);
-            diff.depth_delta = static_cast<int32_t>(cur.logic_depth_est) -
-                               static_cast<int32_t>(base.logic_depth_est);
+            diff.raw_delta = static_cast<int32_t>(cur.raw_node_count) - static_cast<int32_t>(base.raw_node_count);
+            diff.depth_delta = static_cast<int32_t>(cur.logic_depth_est) - static_cast<int32_t>(base.logic_depth_est);
             diff.norm_delta = static_cast<int32_t>(cur.normalized_transform_count) -
                               static_cast<int32_t>(base.normalized_transform_count);
             diff.became_approximate = cur.approximate && !base.approximate;
@@ -545,8 +630,10 @@ BaselineDiffResult computeBaselineDiff(const BaselineReport& baseline,
             diff.improvement = !diff.regression && !cur.approximate && (diff.raw_delta < 0 || diff.depth_delta < 0);
             ++result.matched_roots;
         }
-        if (diff.regression) ++result.regressions;
-        if (diff.improvement) ++result.improvements;
+        if (diff.regression)
+            ++result.regressions;
+        if (diff.improvement)
+            ++result.improvements;
         result.total_raw_delta += diff.raw_delta;
         result.total_norm_delta += diff.norm_delta;
         result.root_diffs.push_back(std::move(diff));

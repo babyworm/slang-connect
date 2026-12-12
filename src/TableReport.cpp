@@ -52,11 +52,8 @@ void TableReportGenerator::generate(const ReportData& data, std::ostream& out) c
         out << std::string(100, '-') << "\n";
 
         for (const auto& issue : data.active) {
-            out << fmt::format("{:<8} {:<18} {:<40} {}\n",
-                Issue::severityToString(issue.severity),
-                Issue::typeToString(issue.type),
-                issue.subject(),
-                issue.detail);
+            out << fmt::format("{:<8} {:<18} {:<40} {}\n", Issue::severityToString(issue.severity),
+                               Issue::typeToString(issue.type), issue.subject(), issue.detail);
         }
     }
 
@@ -102,11 +99,8 @@ void TableReportGenerator::generate(const ReportData& data, std::ostream& out) c
         out << "\n=== Risk Assessment ===\n";
 
         for (const auto& risk : analysis.risks) {
-            out << fmt::format("  {} {:<8s} {}: {}\n",
-                               riskSymbol(risk.level),
-                               RiskItem::levelToString(risk.level),
-                               risk.issue.subject(),
-                               risk.reason);
+            out << fmt::format("  {} {:<8s} {}: {}\n", riskSymbol(risk.level), RiskItem::levelToString(risk.level),
+                               risk.issue.subject(), risk.reason);
         }
     }
 

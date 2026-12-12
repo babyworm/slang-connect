@@ -212,8 +212,7 @@ int SyncVerifier::countSyncStages(const FFNode* first) const {
         if (!next->plain_capture || next->width != stageWidth)
             return false;
         const auto it = edges_from_.find(stage);
-        return it == edges_from_.end() ||
-               std::all_of(it->second.begin(), it->second.end(), [&](const FFEdge* edge) {
+        return it == edges_from_.end() || std::all_of(it->second.begin(), it->second.end(), [&](const FFEdge* edge) {
                    return !edge->dest || edge->dest == stage || edge->dest == next;
                });
     };
@@ -329,7 +328,7 @@ void SyncVerifier::detectCombBeforeSync() {
             crossing.id = "CAUTION-" + std::to_string(++caution_counter_);
         crossing.rule = "Ac_cdc02";
         crossing.recommendation = "[Ac_cdc02, Ac_glitch01] Combinational logic before sync FF introduces "
-            "glitch risk. Drive synchronizer input directly from a source-domain FF.";
+                                  "glitch risk. Drive synchronizer input directly from a source-domain FF.";
     }
 }
 
@@ -451,8 +450,8 @@ void SyncVerifier::analyze() {
         if (!crossing.id.starts_with(prefix))
             continue;
         const std::string digits = crossing.id.substr(prefix.size());
-        if (!digits.empty() && std::all_of(digits.begin(), digits.end(),
-                                           [](unsigned char ch) { return std::isdigit(ch) != 0; }))
+        if (!digits.empty() &&
+            std::all_of(digits.begin(), digits.end(), [](unsigned char ch) { return std::isdigit(ch) != 0; }))
             violation_counter_ = std::max(violation_counter_, std::stoi(digits));
     }
 
@@ -491,8 +490,8 @@ void SyncVerifier::analyze() {
             (crossing.category == ViolationCategory::Violation || crossing.category == ViolationCategory::Caution)) {
             if (const auto* cell = enclosingSyncCell(crossing.dest_signal)) {
                 crossing.sync_type = SyncType::SyncCell;
-                crossing.rationale = "Destination is captured inside registered synchronizer cell instance " +
-                                     *cell + "; the cell is trusted as an opaque synchronizer.";
+                crossing.rationale = "Destination is captured inside registered synchronizer cell instance " + *cell +
+                                     "; the cell is trusted as an opaque synchronizer.";
             }
         }
 
@@ -701,7 +700,8 @@ void SyncVerifier::detectGrayCodePattern() {
     for (size_t i = 0; i < crossings_.size(); ++i) {
         auto& c = crossings_[i];
         if (!c.source_domain || !c.dest_domain) continue;
-        if (!isFlopChainSync(c.sync_type)) continue;
+        if (!isFlopChainSync(c.sync_type))
+            continue;
         if (!c.rule.empty() && c.rule != "Ac_cdc01" && c.rule != "Ac_cdc03")
             continue;
         const auto src = ff_by_path_.find(c.source_signal);

@@ -152,8 +152,8 @@ void DotReportGenerator::generate(const ReportData& data, std::ostream& out) con
             case EdgeColor::BLACK:  colorStr = "black"; break;
         }
 
-        out << fmt::format("    \"{}\" -> \"{}\" [label=\"{}\" color=\"{}\"];\n",
-                           escapeDot(srcId), escapeDot(dstId), label, colorStr);
+        out << fmt::format("    \"{}\" -> \"{}\" [label=\"{}\" color=\"{}\"];\n", escapeDot(srcId), escapeDot(dstId),
+                           label, colorStr);
     }
 
     out << "}\n";

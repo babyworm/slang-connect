@@ -17,7 +17,7 @@ struct MetricsCliOptions {
     std::string outputDir = "./metrics_reports";
     std::string format = "json"; // json | md | all ("both" is an alias of "all")
     std::string roots = "all"; // outputs | ffd | all
-    int maxDepth = 65536; // logic levels; far above --max-for-unroll chains
+    int maxDepth = 65536;      // logic levels; far above --max-for-unroll chains
     bool normalizeBitLanes = true;
     int laneMinWidth = 2;
     int maxForUnroll = 1024;
@@ -175,7 +175,10 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
 
     // Options that take exactly one value, by canonical name. Each may be
     // given once; the alias -o maps to --output.
-    struct IntOption { int* dest; int minValue; };
+    struct IntOption {
+        int* dest;
+        int minValue;
+    };
     const std::map<std::string_view, IntOption> intOptions = {
         {"--max-depth", {&opts.maxDepth, 1}},
         {"--lane-min-width", {&opts.laneMinWidth, 1}},
@@ -183,16 +186,14 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
         {"--max-for-unroll", {&opts.maxForUnroll, 1}},
     };
     const std::map<std::string_view, std::string*> stringOptions = {
-        {"--output", &opts.outputDir},
-        {"--top", &opts.topModule},
-        {"--format", &opts.format},
-        {"--roots", &opts.roots},
-        {"--baseline", &opts.baselineFile},
+        {"--output", &opts.outputDir}, {"--top", &opts.topModule},         {"--format", &opts.format},
+        {"--roots", &opts.roots},      {"--baseline", &opts.baselineFile},
     };
     std::set<std::string, std::less<>> given; // value options seen so far
 
     auto fail = [&opts](std::string message) {
-        if (opts.parseError.empty()) opts.parseError = std::move(message);
+        if (opts.parseError.empty())
+            opts.parseError = std::move(message);
     };
     // An invalid number ("--topk 0") counts only when the command line has no
     // syntax error (a missing, empty or repeated value, ...) anywhere: conn,
@@ -333,12 +334,12 @@ inline MetricsCliOptions parseMetricsArgs(int argc, const char* const* argv,
         return false;
     }
     if (!wantsJsonReport(opts)) {
-        for (auto [flag, used] : {std::pair{"--emit-cones", opts.emitCones},
-                                  std::pair{"--emit-raw-graph", opts.emitRawGraph}}) {
+        for (auto [flag, used] :
+             {std::pair{"--emit-cones", opts.emitCones}, std::pair{"--emit-raw-graph", opts.emitRawGraph}}) {
             if (used)
-                printMetricsWarning(fmt::format(
-                    "{} detail is written only to metrics_report.json; --format md "
-                    "leaves it out (use --format all)", flag));
+                printMetricsWarning(fmt::format("{} detail is written only to metrics_report.json; --format md "
+                                                "leaves it out (use --format all)",
+                                                flag));
         }
     }
     return true;

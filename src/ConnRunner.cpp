@@ -328,9 +328,11 @@ bool connect::checkConnInputFiles(const ConnCliOptions& opts) {
     // In the order they are loaded, before any is read: a missing or
     // unreadable one (a directory, no permission) is worded as in every
     // mode, with the OS reason.
-    const std::pair<const char*, const std::string*> inputFiles[] = {
-        {"--user-rules", &opts.userRulesFile}, {"--waiver", &opts.waiverFile},  {"--expect", &opts.expectFile},
-        {"--convention", &opts.conventionFile}, {"--diff", &opts.diffFile}};
+    const std::pair<const char*, const std::string*> inputFiles[] = {{"--user-rules", &opts.userRulesFile},
+                                                                     {"--waiver", &opts.waiverFile},
+                                                                     {"--expect", &opts.expectFile},
+                                                                     {"--convention", &opts.conventionFile},
+                                                                     {"--diff", &opts.diffFile}};
     for (const auto& [option, path] : inputFiles) {
         if (path->empty())
             continue;
@@ -394,7 +396,8 @@ int runConnAnalysis(slang::ast::Compilation& compilation, const connect::ConnCli
     // The baseline was read before anything is written, so a baseline that
     // lives inside -o is compared before this run overwrites it.
     if (inputs.baseline)
-        reportData.diff = ReportData::Diff{opts.diffFile, computeDiff(*inputs.baseline, diffInputFromReport(reportData))};
+        reportData.diff =
+            ReportData::Diff{opts.diffFile, computeDiff(*inputs.baseline, diffInputFromReport(reportData))};
 
     // -o before anything is printed: a run that cannot write its reports exits
     // 255 without first showing the table and "No issues found." as if it passed.
@@ -424,8 +427,7 @@ int runConnAnalysis(slang::ast::Compilation& compilation, const connect::ConnCli
 
 } // namespace
 
-int connect::runConnWithCompilation(slang::ast::Compilation& compilation,
-                                    const ConnCliOptions& opts) {
+int connect::runConnWithCompilation(slang::ast::Compilation& compilation, const ConnCliOptions& opts) {
     ConnInputs inputs;
     if (!loadConnInputs(opts, inputs))
         return commoncli::kToolErrorExit;

@@ -98,12 +98,18 @@ bool WaiverManager::parseYaml(const std::string& content) {
         for (const auto& field : node) {
             const auto key = field.first.as<std::string>("");
             std::string* target = nullptr;
-            if (key == "id") target = &entry.id;
-            else if (key == "crossing") target = &entry.crossing;
-            else if (key == "pattern") target = &entry.pattern;
-            else if (key == "reason") target = &entry.reason;
-            else if (key == "owner") target = &entry.owner;
-            else if (key == "date") target = &entry.date;
+            if (key == "id")
+                target = &entry.id;
+            else if (key == "crossing")
+                target = &entry.crossing;
+            else if (key == "pattern")
+                target = &entry.pattern;
+            else if (key == "reason")
+                target = &entry.reason;
+            else if (key == "owner")
+                target = &entry.owner;
+            else if (key == "date")
+                target = &entry.date;
             else {
                 error_ = entryLabel(index, entry.id) + ": unknown key '" + key +
                          "' (expected id, crossing, pattern, reason, owner, date)";
@@ -136,8 +142,8 @@ bool WaiverManager::parseYaml(const std::string& content) {
             return false;
         }
         if (!entry.crossing.empty() && entry.crossing.find("->") == std::string::npos) {
-            error_ = entryLabel(index, entry.id) + ": crossing '" + entry.crossing +
-                     "' must have the form 'source -> dest'";
+            error_ =
+                entryLabel(index, entry.id) + ": crossing '" + entry.crossing + "' must have the form 'source -> dest'";
             return false;
         }
         parsed.push_back(std::move(entry));

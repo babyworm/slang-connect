@@ -533,8 +533,7 @@ TEST_CASE("CdcRunner: fixed mux select follows only its elaborated reset input",
     }
 }
 
-TEST_CASE("CdcRunner: --sync-stages=3 turns a 2-FF chain into a VIOLATION",
-          "[cdc][runner][sync_stages]") {
+TEST_CASE("CdcRunner: --sync-stages=3 turns a 2-FF chain into a VIOLATION", "[cdc][runner][sync_stages]") {
     // A 2-FF synchronizer fixture (03_two_ff_sync) is INFO at the default
     // --sync-stages=2. Requiring 3 stages makes that chain insufficient; it
     // is a VIOLATION and sets the exit code (it used to be a CAUTION, so
@@ -731,14 +730,18 @@ TEST_CASE("CdcRunner: stage-transfer SVA follows overrides and synchronous reset
     };
     const std::vector<Case> cases = {
         // A 2-bit chain: an Ac_cdc04 CAUTION, reviewed without an assertion.
-        {"override_second", "two_ff", {"// Review two_ff pattern"},
+        {"override_second",
+         "two_ff",
+         {"// Review two_ff pattern"},
          {"override_second.s2 == $past", "_2ff: assert property", "\"sva_assertion_id\""}},
-        {"override_clear", "three_ff",
+        {"override_clear",
+         "three_ff",
          {"!override_clear.clr |=> (override_clear.s2 == $past(override_clear.s1) && "
           "override_clear.s3 == $past(override_clear.s2));",
           "\"sva_assertion_id\": \"cdc_INFO_1_3ff\""},
          {"// Checks stages"}},
-        {"async_and_sync_reset", "three_ff",
+        {"async_and_sync_reset",
+         "three_ff",
          {"disable iff (!async_and_sync_reset.rst_n)",
           "async_and_sync_reset.srst_n |=> (async_and_sync_reset.s2 == $past(async_and_sync_reset.s1) && "
           "async_and_sync_reset.s3 == $past(async_and_sync_reset.s2));",
@@ -750,8 +753,8 @@ TEST_CASE("CdcRunner: stage-transfer SVA follows overrides and synchronous reset
         connect::CompilationSession session;
         std::vector<std::string> args = {"test", "--top", c.top, cdcFixture("sync_chain_overrides.sv")};
         REQUIRE(session.compile(args));
-        const auto out = fs::temp_directory_path() / ("svlens_sync_overrides_" + std::string(c.top) + "_" +
-                                                      std::to_string(::getpid()));
+        const auto out = fs::temp_directory_path() /
+                         ("svlens_sync_overrides_" + std::string(c.top) + "_" + std::to_string(::getpid()));
         fs::remove_all(out);
         cdccli::CdcCliOptions opts;
         opts.topModule = c.top;

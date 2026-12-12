@@ -283,8 +283,10 @@ static const char* syncTypeToString(SyncType st) {
         case SyncType::MuxSync:   return "mux_sync";
         case SyncType::PulseSync: return "pulse_sync";
         case SyncType::JohnsonCounter: return "johnson_counter";
-        case SyncType::SyncCell:  return "sync_cell";
-        case SyncType::NFF:       return "n_ff";
+        case SyncType::SyncCell:
+            return "sync_cell";
+        case SyncType::NFF:
+            return "n_ff";
     }
     return "unknown";
 }
@@ -862,9 +864,8 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
             if (!w.pattern.empty())
                 out << ", \"pattern\": \"" << jsonEscape(w.pattern) << "\"";
             out << ", \"reason\": \"" << jsonEscape(w.reason) << "\", \"owner\": \"" << jsonEscape(w.owner)
-                << "\", \"date\": \"" << jsonEscape(w.date) << "\", \"original_id\": \""
-                << jsonEscape(w.original_id) << "\", \"original_category\": \""
-                << categoryToString(w.original_category) << "\"}";
+                << "\", \"date\": \"" << jsonEscape(w.date) << "\", \"original_id\": \"" << jsonEscape(w.original_id)
+                << "\", \"original_category\": \"" << categoryToString(w.original_category) << "\"}";
         }
         if (c.timing_basis_ns.has_value())
             out << ", \"timing_basis_ns\": " << c.timing_basis_ns.value();
@@ -1149,7 +1150,8 @@ static std::optional<SvaSyncAssertion> svaSyncAssertion(const AnalysisResult& re
             (next->reset && !svaExpressionSafe(svaResetPath(*next->reset), reset)))
             break;
         assertion.stage_pairs.emplace_back(std::move(priorExpr), std::move(nextExpr));
-        if (!copies->empty() && std::find(copyConditions.begin(), copyConditions.end(), *copies) == copyConditions.end())
+        if (!copies->empty() &&
+            std::find(copyConditions.begin(), copyConditions.end(), *copies) == copyConditions.end())
             copyConditions.push_back(*copies);
         if (next->reset) {
             const std::string active = next->reset->polarity == ResetSignal::Polarity::ActiveLow ? "!" + reset : reset;
@@ -1650,8 +1652,7 @@ bool ReportGenerator::generateDOT(const std::filesystem::path& output_path) cons
     return finishWrite(out);
 }
 
-bool ReportGenerator::generateWaiverTemplate(const std::filesystem::path& output_path,
-                                             bool includeCautions) const {
+bool ReportGenerator::generateWaiverTemplate(const std::filesystem::path& output_path, bool includeCautions) const {
     std::ofstream out(output_path);
     if (!out.is_open())
         return false;
@@ -1661,8 +1662,8 @@ bool ReportGenerator::generateWaiverTemplate(const std::filesystem::path& output
     out << "waivers:\n";
     int waiver_num = 0;
     for (auto& c : result_.crossings) {
-        const bool open = c.category == ViolationCategory::Violation ||
-                          (includeCautions && c.category == ViolationCategory::Caution);
+        const bool open =
+            c.category == ViolationCategory::Violation || (includeCautions && c.category == ViolationCategory::Caution);
         if (!open)
             continue;
         waiver_num++;

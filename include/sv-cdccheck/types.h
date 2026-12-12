@@ -250,16 +250,16 @@ struct FFNode {
 /// Synchronizer type
 enum class SyncType {
     None,
-    TwoFF,          // plain flop chain of exactly 2 counted stages
-    ThreeFF,        // plain flop chain of exactly 3 counted stages
+    TwoFF,   // plain flop chain of exactly 2 counted stages
+    ThreeFF, // plain flop chain of exactly 3 counted stages
     GrayCode,
     Handshake,
     AsyncFIFO,
     MuxSync,
     PulseSync,
     JohnsonCounter,
-    SyncCell,       // capture inside a registered (--sync-cell) synchronizer instance
-    NFF             // plain flop chain of 4 or more stages; CrossingReport::sync_stages holds N
+    SyncCell, // capture inside a registered (--sync-cell) synchronizer instance
+    NFF       // plain flop chain of 4 or more stages; CrossingReport::sync_stages holds N
 };
 
 /// A plain flop-chain synchronizer (two_ff, three_ff or n_ff), as opposed to
@@ -327,8 +327,8 @@ struct WaiverRecord {
     std::string reason;
     std::string owner;
     std::string date;
-    bool inline_comment = false;            // `// svlens: waive ...` source comment
-    std::string original_id;                // crossing id before it was waived
+    bool inline_comment = false; // `// svlens: waive ...` source comment
+    std::string original_id;     // crossing id before it was waived
     ViolationCategory original_category = ViolationCategory::Violation;
 };
 

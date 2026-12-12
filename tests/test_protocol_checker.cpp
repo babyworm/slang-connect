@@ -87,9 +87,9 @@ TEST_CASE("ProtocolChecker: complete APB produces no issues") {
 
 namespace {
 void addAxiLite(ConnectionGraph& graph, const std::string& inst, const std::string& prefix) {
-    for (const char* sig : {"awvalid", "awready", "awaddr", "awprot", "wvalid", "wready", "wdata", "wstrb", "bvalid",
-                            "bready", "bresp", "arvalid", "arready", "araddr", "arprot", "rvalid", "rready", "rdata",
-                            "rresp"})
+    for (const char* sig :
+         {"awvalid", "awready", "awaddr", "awprot", "wvalid", "wready", "wdata", "wstrb", "bvalid", "bready", "bresp",
+          "arvalid", "arready", "araddr", "arprot", "rvalid", "rready", "rdata", "rresp"})
         graph.allPorts.push_back(makePort(inst, prefix + sig, ArgumentDirection::Out));
 }
 } // namespace

@@ -243,8 +243,8 @@ std::string under(const fs::path& base, const std::string& rel) {
 /// Creates a fresh scratch directory and removes it at scope exit.
 struct ScratchDir {
     fs::path path;
-    explicit ScratchDir(const std::string& name) :
-        path(fs::temp_directory_path() / (name + "_" + std::to_string(::getpid()))) {
+    explicit ScratchDir(const std::string& name)
+        : path(fs::temp_directory_path() / (name + "_" + std::to_string(::getpid()))) {
         fs::remove_all(path);
         fs::create_directories(path);
     }
@@ -277,20 +277,20 @@ TEST_CASE("Filelist parser: a filelist that cannot be read gives the OS reason",
         const auto locked = dir.path / "locked.f";
         std::ofstream(locked) << "a.sv\n";
         fs::permissions(locked, fs::perms::none);
-        CHECK(FilelistParser::parse(locked).error == "-f '" + locked.string() + "': cannot open file: Permission denied");
+        CHECK(FilelistParser::parse(locked).error ==
+              "-f '" + locked.string() + "': cannot open file: Permission denied");
         fs::permissions(locked, fs::perms::owner_all);
     }
 }
 
 TEST_CASE("Filelist parser: -I and -D lines, spaced and joined", "[filelist]") {
     auto base = fs::temp_directory_path();
-    auto result = FilelistParser::parseString(
-        "-I rtl/include\n"
-        "-Iinc2\n"
-        "--include-directory=inc3\n"
-        "-D SYNTHESIS\n"
-        "-DWIDTH=8\n",
-        base);
+    auto result = FilelistParser::parseString("-I rtl/include\n"
+                                              "-Iinc2\n"
+                                              "--include-directory=inc3\n"
+                                              "-D SYNTHESIS\n"
+                                              "-DWIDTH=8\n",
+                                              base);
 
     REQUIRE(result.ok());
     CHECK(result.source_files.empty());
@@ -323,14 +323,13 @@ TEST_CASE("Filelist parser: +define+ splits every + separated macro", "[filelist
 
 TEST_CASE("Filelist parser: several tokens per line and inline comments", "[filelist]") {
     auto base = fs::temp_directory_path();
-    auto result = FilelistParser::parseString(
-        "+incdir+include +define+SYNTHESIS\n"
-        "pkg/soc_pkg.sv top/soc_top.sv\n"
-        "sub/cpu.sv   # trailing hash comment\n"
-        "sub/bus.sv // trailing slash comment\n"
-        "/* block\n comment */ sub/uart.sv\n"
-        "+define+TAG=a#b\n",
-        base);
+    auto result = FilelistParser::parseString("+incdir+include +define+SYNTHESIS\n"
+                                              "pkg/soc_pkg.sv top/soc_top.sv\n"
+                                              "sub/cpu.sv   # trailing hash comment\n"
+                                              "sub/bus.sv // trailing slash comment\n"
+                                              "/* block\n comment */ sub/uart.sv\n"
+                                              "+define+TAG=a#b\n",
+                                              base);
 
     REQUIRE(result.ok());
     REQUIRE(result.source_files.size() == 5);
@@ -347,8 +346,7 @@ TEST_CASE("Filelist parser: several tokens per line and inline comments", "[file
 
 TEST_CASE("Filelist parser: double quotes keep spaces in one token", "[filelist]") {
     auto base = fs::temp_directory_path();
-    auto result = FilelistParser::parseString(
-        "\"dir with space/top.sv\" +define+MSG=\\\"hi\\\"\n", base);
+    auto result = FilelistParser::parseString("\"dir with space/top.sv\" +define+MSG=\\\"hi\\\"\n", base);
 
     REQUIRE(result.ok());
     REQUIRE(result.source_files.size() == 1);
@@ -365,21 +363,25 @@ TEST_CASE("Filelist parser: double quotes keep spaces in one token", "[filelist]
 
 TEST_CASE("Filelist parser: other options pass through instead of becoming sources", "[filelist]") {
     auto base = fs::temp_directory_path();
-    auto result = FilelistParser::parseString(
-        "-sverilog +lint=all\n"
-        "--timescale 1ns/1ps\n"
-        "--isystem sys/inc\n"
-        "--libmap=maps/lib.map\n"
-        "-Wno-unused\n"
-        "top.sv\n",
-        base);
+    auto result = FilelistParser::parseString("-sverilog +lint=all\n"
+                                              "--timescale 1ns/1ps\n"
+                                              "--isystem sys/inc\n"
+                                              "--libmap=maps/lib.map\n"
+                                              "-Wno-unused\n"
+                                              "top.sv\n",
+                                              base);
 
     REQUIRE(result.ok());
     REQUIRE(result.source_files.size() == 1);
     CHECK(result.source_files[0] == under(base, "top.sv"));
-    const std::vector<std::string> expected = {
-        "-sverilog", "+lint=all", "--timescale", "1ns/1ps", "--isystem", under(base, "sys/inc"),
-        "--libmap=" + under(base, "maps/lib.map"), "-Wno-unused"};
+    const std::vector<std::string> expected = {"-sverilog",
+                                               "+lint=all",
+                                               "--timescale",
+                                               "1ns/1ps",
+                                               "--isystem",
+                                               under(base, "sys/inc"),
+                                               "--libmap=" + under(base, "maps/lib.map"),
+                                               "-Wno-unused"};
     CHECK(result.extra_args == expected);
 }
 
@@ -393,13 +395,12 @@ TEST_CASE("Filelist parser: option without a value is an error", "[filelist]") {
 
 TEST_CASE("Filelist parser: environment variables expand in every form", "[filelist]") {
     ::setenv("SVLENS_FL_ROOT", "/proj/rtl", 1);
-    auto result = FilelistParser::parseString(
-        "+incdir+$SVLENS_FL_ROOT/include\n"
-        "$SVLENS_FL_ROOT/pkg.sv\n"
-        "${SVLENS_FL_ROOT}/top.sv\n"
-        "$(SVLENS_FL_ROOT)/cpu.sv\n"
-        "-D PRICE=\\$5\n",
-        fs::temp_directory_path());
+    auto result = FilelistParser::parseString("+incdir+$SVLENS_FL_ROOT/include\n"
+                                              "$SVLENS_FL_ROOT/pkg.sv\n"
+                                              "${SVLENS_FL_ROOT}/top.sv\n"
+                                              "$(SVLENS_FL_ROOT)/cpu.sv\n"
+                                              "-D PRICE=\\$5\n",
+                                              fs::temp_directory_path());
     ::unsetenv("SVLENS_FL_ROOT");
 
     REQUIRE(result.ok());
@@ -415,10 +416,9 @@ TEST_CASE("Filelist parser: environment variables expand in every form", "[filel
 
 TEST_CASE("Filelist parser: undefined environment variable names variable and line", "[filelist]") {
     ::unsetenv("SVLENS_FL_UNDEFINED");
-    auto result = FilelistParser::parseString(
-        "top.sv\n"
-        "// $SVLENS_FL_UNDEFINED in a comment is ignored\n"
-        "${SVLENS_FL_UNDEFINED}/cpu.sv\n");
+    auto result = FilelistParser::parseString("top.sv\n"
+                                              "// $SVLENS_FL_UNDEFINED in a comment is ignored\n"
+                                              "${SVLENS_FL_UNDEFINED}/cpu.sv\n");
 
     CHECK_FALSE(result.ok());
     CHECK(result.error == "-f '<filelist>': line 3: undefined environment variable 'SVLENS_FL_UNDEFINED'");
@@ -452,8 +452,7 @@ TEST_CASE("Filelist parser: nested -f and -F resolve the same way from any direc
     std::ofstream(dir.path / "rtl" / "top_F.f") << "-F sub/sub.f\ntop.sv\n";
 
     const std::vector<std::string> expectedSources = {
-        under(dir.path, "rtl/sub/cpu.sv"), under(dir.path, "rtl/sub/deeper/leaf.sv"),
-        under(dir.path, "rtl/top.sv")};
+        under(dir.path, "rtl/sub/cpu.sv"), under(dir.path, "rtl/sub/deeper/leaf.sv"), under(dir.path, "rtl/top.sv")};
     const std::vector<std::string> expectedIncludes = {under(dir.path, "rtl/sub/deeper/inc")};
 
     for (const auto& cwd : {dir.path, dir.path / "rtl", fs::path("/")}) {
@@ -476,9 +475,8 @@ TEST_CASE("Filelist parser: missing nested filelist names it and its parent line
     auto result = FilelistParser::parse(dir.path / "top.f");
     CHECK_FALSE(result.ok());
     // Named by the option written in the parent filelist.
-    CHECK(result.error == "-F 'does_not_exist.f': cannot open file (referenced from " +
-                              (dir.path / "top.f").string() + ":3, resolved to '" +
-                              (dir.path / "does_not_exist.f").string() + "')");
+    CHECK(result.error == "-F 'does_not_exist.f': cannot open file (referenced from " + (dir.path / "top.f").string() +
+                              ":3, resolved to '" + (dir.path / "does_not_exist.f").string() + "')");
 }
 
 TEST_CASE("Filelist parser: nesting deeper than the limit is an error", "[filelist]") {
@@ -496,8 +494,7 @@ TEST_CASE("Filelist parser: nesting deeper than the limit is an error", "[fileli
                               std::to_string(FilelistParser::MAX_RECURSION) + " levels");
 }
 
-TEST_CASE("Filelist parser: hint when a path only exists relative to the current directory",
-          "[filelist]") {
+TEST_CASE("Filelist parser: hint when a path only exists relative to the current directory", "[filelist]") {
     // README-style layout: rtl/filelist.f lists rtl/... paths, which svlens
     // resolves to rtl/rtl/...; the hint explains the rule.
     ScratchDir dir("filelist_cwd_hint");
@@ -520,11 +517,10 @@ TEST_CASE("Filelist parser: hint when a path only exists relative to the current
 // directory, hints for nested filelists and option paths, empty option values
 // ---------------------------------------------------------------------------
 
-TEST_CASE("Filelist parser: an unquoted line with spaces is one path when that file exists",
-          "[filelist]") {
+TEST_CASE("Filelist parser: an unquoted line with spaces is one path when that file exists", "[filelist]") {
     // v0.3.7 read one path per line, so filelists with unquoted spaces exist.
-    const std::string koreanDir = "\xEC\x84\xA4\xEA\xB3\x84 dir";      // "설계 dir"
-    const std::string koreanFile = "\xEB\x8F\x99\xEA\xB8\xB0.sv";      // "동기.sv"
+    const std::string koreanDir = "\xEC\x84\xA4\xEA\xB3\x84 dir"; // "설계 dir"
+    const std::string koreanFile = "\xEB\x8F\x99\xEA\xB8\xB0.sv"; // "동기.sv"
     ScratchDir dir("filelist_space_paths");
     fs::create_directories(dir.path / "sp ace");
     fs::create_directories(dir.path / koreanDir);
@@ -546,8 +542,7 @@ TEST_CASE("Filelist parser: an unquoted line with spaces is one path when that f
     CHECK(result.hints.empty());
 }
 
-TEST_CASE("Filelist parser: a missing line with spaces stays split and hints at quoting",
-          "[filelist]") {
+TEST_CASE("Filelist parser: a missing line with spaces stays split and hints at quoting", "[filelist]") {
     ScratchDir dir("filelist_space_missing");
     // "no such" exists, so the line names a path with spaces whose file is
     // missing; the hint explains why it was read as two paths.
@@ -560,8 +555,8 @@ TEST_CASE("Filelist parser: a missing line with spaces stays split and hints at 
                                                under(dir.path, "other"), under(dir.path, "dir/x.sv")};
     CHECK(result.source_files == expected);
     REQUIRE(result.hints.size() == 1); // once per filelist
-    CHECK(result.hints[0].find("'no such/uart.sv' (" + (dir.path / "list.f").string() +
-                               ":1) was read as 2 paths") != std::string::npos);
+    CHECK(result.hints[0].find("'no such/uart.sv' (" + (dir.path / "list.f").string() + ":1) was read as 2 paths") !=
+          std::string::npos);
     CHECK(result.hints[0].find("quote it (\"no such/uart.sv\")") != std::string::npos);
 
     // A line that also holds an option is never joined.
@@ -637,8 +632,7 @@ TEST_CASE("Filelist parser: the quoting hint names only the path that holds the 
     CHECK(wide.hints[0].find("quote it (\"a b c/x.sv\")") != std::string::npos);
 }
 
-TEST_CASE("Filelist parser: a space path that only exists from the current directory is kept whole",
-          "[filelist]") {
+TEST_CASE("Filelist parser: a space path that only exists from the current directory is kept whole", "[filelist]") {
     ScratchDir dir("filelist_space_cwd");
     fs::create_directories(dir.path / "rtl" / "sp ace");
     std::ofstream(dir.path / "rtl" / "sp ace" / "uart.sv") << "module uart; endmodule\n";
@@ -688,8 +682,7 @@ TEST_CASE("Filelist parser: an empty filelist path is an error, not a crash", "[
     CHECK(FilelistParser::parse("", "-F").error == "-F requires a non-empty value");
 }
 
-TEST_CASE("Filelist parser: nested filelist hint names the containing filelist's directory",
-          "[filelist]") {
+TEST_CASE("Filelist parser: nested filelist hint names the containing filelist's directory", "[filelist]") {
     ScratchDir dir("filelist_nested_hint");
     fs::create_directories(dir.path / "rtl" / "sub");
     fs::create_directories(dir.path / "other");
@@ -703,8 +696,7 @@ TEST_CASE("Filelist parser: nested filelist hint names the containing filelist's
     auto nested = FilelistParser::parse("rtl/nested_cwd.f");
     CHECK_FALSE(nested.ok());
     REQUIRE(nested.hints.size() == 1);
-    CHECK(nested.hints[0].find("'rtl/sub/sub_cwd.f' exists relative to the current directory") !=
-          std::string::npos);
+    CHECK(nested.hints[0].find("'rtl/sub/sub_cwd.f' exists relative to the current directory") != std::string::npos);
     CHECK(nested.hints[0].find("contains them (rtl)") != std::string::npos);
 
     // "-f ." names a directory; the path rule is not the problem.
@@ -743,8 +735,7 @@ TEST_CASE("Filelist parser: hint for include and library paths that only exist f
     CHECK(result.hints[0].find("'rtl/include' (rtl/filelist.f:1) was resolved to '" +
                                under(dir.path, "rtl/rtl/include") + "'") != std::string::npos);
     CHECK(result.hints[0].find("directory of that filelist (rtl)") != std::string::npos);
-    CHECK(result.hints[1] ==
-          "3 more path(s) in rtl/filelist.f exist only relative to the current directory");
+    CHECK(result.hints[1] == "3 more path(s) in rtl/filelist.f exist only relative to the current directory");
 }
 
 TEST_CASE("Filelist parser: an empty option value is reported as missing", "[filelist]") {

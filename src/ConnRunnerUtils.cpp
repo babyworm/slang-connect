@@ -93,9 +93,7 @@ bool buildConnectionGraph(slang::ast::Compilation& compilation,
     return true;
 }
 
-std::vector<Issue> runConnCheckers(const ConnCliOptions& opts,
-                                   const ConnectionGraph& graph,
-                                   const ConnInputs& inputs) {
+std::vector<Issue> runConnCheckers(const ConnCliOptions& opts, const ConnectionGraph& graph, const ConnInputs& inputs) {
     CheckerRunner runner;
     if (opts.checkWidth)
         runner.addChecker(std::make_unique<WidthChecker>());
@@ -130,8 +128,7 @@ std::vector<Issue> runConnCheckers(const ConnCliOptions& opts,
     return runner.runAll(graph);
 }
 
-std::vector<Issue> runConnCheckers(const ConnCliOptions& opts,
-                                   const ConnectionGraph& graph) {
+std::vector<Issue> runConnCheckers(const ConnCliOptions& opts, const ConnectionGraph& graph) {
     ConnInputs inputs;
     if (!loadConnInputs(opts, inputs))
         throw std::runtime_error("invalid conn input file");
@@ -208,9 +205,8 @@ void printConnInterfaceSummary(const ConnCliOptions& opts, const ReportData& dat
     if (!groups.empty()) {
         fmt::print("\n=== Interface Summary ===\n");
         for (const auto& g : groups) {
-            fmt::print("  {:16s}: {} {} ({} signals, prefix: {})\n",
-                       shortInstanceName(g.instancePath), g.protocol, g.role,
-                       g.matchedPorts.size(), g.prefix);
+            fmt::print("  {:16s}: {} {} ({} signals, prefix: {})\n", shortInstanceName(g.instancePath), g.protocol,
+                       g.role, g.matchedPorts.size(), g.prefix);
         }
         fmt::print("\n");
     }
@@ -242,8 +238,8 @@ void printConnDiff(const ReportData& data) {
 
 void printConnSummaryLine(const ReportData& data) {
     std::string line = fmt::format("svlens conn: {}: Connections: {}  Errors: {}  Warnings: {}  Info: {}  Waived: {}",
-                                   data.topModule, data.graph.connections.size(), data.errorCount(),
-                                   data.warnCount(), data.infoCount(), data.waived.size());
+                                   data.topModule, data.graph.connections.size(), data.errorCount(), data.warnCount(),
+                                   data.infoCount(), data.waived.size());
     if (data.diff) {
         const auto& d = data.diff->result;
         line += fmt::format("  Diff: connections +{} -{} ~{}, issues +{} -{}", d.added.size(), d.removed.size(),
@@ -260,7 +256,8 @@ void printConnClockResetTopology(const ReportData& data) {
         for (const auto& [portName, instances] : groups) {
             fmt::print("  {} ->", portName);
             for (size_t i = 0; i < instances.size(); ++i) {
-                if (i > 0) fmt::print(",");
+                if (i > 0)
+                    fmt::print(",");
                 fmt::print(" {}", shortInstanceName(instances[i]));
             }
             fmt::print("\n");
@@ -275,8 +272,7 @@ void printConnClockResetTopology(const ReportData& data) {
     if (!topo.warnings.empty()) {
         fmt::print("\n=== Clock/Reset Warnings ===\n");
         for (const auto& inst : topo.warnings) {
-            fmt::print("  ⚠ {} ({}): has clock input but no reset port detected\n", inst,
-                       shortInstanceName(inst));
+            fmt::print("  ⚠ {} ({}): has clock input but no reset port detected\n", inst, shortInstanceName(inst));
         }
     }
     fmt::print("\n");
@@ -304,7 +300,7 @@ void runConnSignalTrace(const ConnCliOptions& opts, const ReportData& data) {
 size_t countConnFindings(const ConnCliOptions& opts, const ReportData& data) {
     size_t counted = 0;
     if (opts.failOn != "none") {
-        const auto threshold = opts.failOn == "error" ? Issue::Severity::ERROR
+        const auto threshold = opts.failOn == "error"  ? Issue::Severity::ERROR
                                : opts.failOn == "warn" ? Issue::Severity::WARN
                                                        : Issue::Severity::INFO;
         // Severity enum order is ERROR < WARN < INFO.

@@ -315,8 +315,7 @@ static FFNode* findFFByName(
                 constexpr int kMaxAliasHops = 8;
                 for (int hop = 0; hop < kMaxAliasHops; ++hop) {
                     auto cit = ancestor_cont.find(current);
-                    if (cit == ancestor_cont.end() || cit->second.signals.size() != 1 ||
-                        cit->second.values.size() != 1)
+                    if (cit == ancestor_cont.end() || cit->second.signals.size() != 1 || cit->second.values.size() != 1)
                         break;
                     current = cit->second.signals.front();
                     auto wit_alias = wire_map.find(current);
@@ -507,62 +506,61 @@ std::optional<BitRange> selectedBits(const slang::ast::Expression& select, const
 std::optional<SignalBits> signalBits(const slang::ast::Expression& expr) {
     using EK = slang::ast::ExpressionKind;
     switch (expr.kind) {
-        case EK::NamedValue:
-        case EK::HierarchicalValue: {
-            const auto& symbol = expr.as<slang::ast::ValueExpressionBase>().symbol;
-            if (symbol.kind == slang::ast::SymbolKind::Parameter ||
-                symbol.kind == slang::ast::SymbolKind::TypeParameter ||
-                symbol.kind == slang::ast::SymbolKind::EnumValue)
-                return std::nullopt;
-            SignalBits signal;
-            if (expr.kind == EK::HierarchicalValue)
-                signal.path = symbol.getHierarchicalPath();
-            else
-                signal.symbol = &symbol;
-            signal.bits = {0, widthOf(expr)};
-            return signal;
-        }
-        case EK::MemberAccess: {
-            const auto& access = expr.as<slang::ast::MemberAccessExpression>();
-            auto signal = signalBits(access.value());
-            if (!signal)
-                return std::nullopt;
-            // A packed struct member is a fixed part of the struct's bits.
-            if (signal->exact && access.member.kind == slang::ast::SymbolKind::Field &&
-                widthOf(access.value()) != kAllBits && widthOf(expr) != kAllBits) {
-                const auto lo =
-                    signal->bits.lo + static_cast<int64_t>(access.member.as<slang::ast::FieldSymbol>().bitOffset);
-                signal->bits = {lo, lo + widthOf(expr)};
-            } else {
-                signal->exact = false;
-            }
-            return signal;
-        }
-        case EK::ElementSelect:
-        case EK::RangeSelect: {
-            const auto& value = expr.kind == EK::ElementSelect ? expr.as<slang::ast::ElementSelectExpression>().value()
-                                                               : expr.as<slang::ast::RangeSelectExpression>().value();
-            auto signal = signalBits(value);
-            if (!signal)
-                return std::nullopt;
-            // Use the declared row offset even across a copy. A later field
-            // read must see the same bits as a direct read of that field.
-            const auto part = signal->exact ? selectedBits(expr, value) : std::nullopt;
-            if (part) {
-                signal->bits = shifted(*part, signal->bits.lo);
-            } else if (signal->exact && !signal->stride && expr.kind == EK::ElementSelect && expr.type &&
-                       expr.type->isIntegral() && !expr.type->isScalar() && value.type && value.type->hasFixedRange() &&
-                       value.type->getFixedRange().width() <= kMaxIndexedRows) {
-                signal->count = value.type->getFixedRange().width();
-                signal->stride = widthOf(expr);
-                signal->bits.hi = signal->bits.lo + signal->stride;
-            } else {
-                signal->exact = false;
-            }
-            return signal;
-        }
-        default:
+    case EK::NamedValue:
+    case EK::HierarchicalValue: {
+        const auto& symbol = expr.as<slang::ast::ValueExpressionBase>().symbol;
+        if (symbol.kind == slang::ast::SymbolKind::Parameter || symbol.kind == slang::ast::SymbolKind::TypeParameter ||
+            symbol.kind == slang::ast::SymbolKind::EnumValue)
             return std::nullopt;
+        SignalBits signal;
+        if (expr.kind == EK::HierarchicalValue)
+            signal.path = symbol.getHierarchicalPath();
+        else
+            signal.symbol = &symbol;
+        signal.bits = {0, widthOf(expr)};
+        return signal;
+    }
+    case EK::MemberAccess: {
+        const auto& access = expr.as<slang::ast::MemberAccessExpression>();
+        auto signal = signalBits(access.value());
+        if (!signal)
+            return std::nullopt;
+        // A packed struct member is a fixed part of the struct's bits.
+        if (signal->exact && access.member.kind == slang::ast::SymbolKind::Field &&
+            widthOf(access.value()) != kAllBits && widthOf(expr) != kAllBits) {
+            const auto lo =
+                signal->bits.lo + static_cast<int64_t>(access.member.as<slang::ast::FieldSymbol>().bitOffset);
+            signal->bits = {lo, lo + widthOf(expr)};
+        } else {
+            signal->exact = false;
+        }
+        return signal;
+    }
+    case EK::ElementSelect:
+    case EK::RangeSelect: {
+        const auto& value = expr.kind == EK::ElementSelect ? expr.as<slang::ast::ElementSelectExpression>().value()
+                                                           : expr.as<slang::ast::RangeSelectExpression>().value();
+        auto signal = signalBits(value);
+        if (!signal)
+            return std::nullopt;
+        // Use the declared row offset even across a copy. A later field
+        // read must see the same bits as a direct read of that field.
+        const auto part = signal->exact ? selectedBits(expr, value) : std::nullopt;
+        if (part) {
+            signal->bits = shifted(*part, signal->bits.lo);
+        } else if (signal->exact && !signal->stride && expr.kind == EK::ElementSelect && expr.type &&
+                   expr.type->isIntegral() && !expr.type->isScalar() && value.type && value.type->hasFixedRange() &&
+                   value.type->getFixedRange().width() <= kMaxIndexedRows) {
+            signal->count = value.type->getFixedRange().width();
+            signal->stride = widthOf(expr);
+            signal->bits.hi = signal->bits.lo + signal->stride;
+        } else {
+            signal->exact = false;
+        }
+        return signal;
+    }
+    default:
+        return std::nullopt;
     }
 }
 
@@ -572,24 +570,24 @@ std::optional<SignalBits> signalBits(const slang::ast::Expression& expr) {
 std::string referenceName(const slang::ast::Expression& expr) {
     using EK = slang::ast::ExpressionKind;
     switch (expr.kind) {
-        case EK::NamedValue:
-            return std::string(expr.as<slang::ast::NamedValueExpression>().symbol.name);
-        case EK::HierarchicalValue:
-            return expr.as<slang::ast::HierarchicalValueExpression>().symbol.getHierarchicalPath();
-        case EK::MemberAccess: {
-            const auto& access = expr.as<slang::ast::MemberAccessExpression>();
-            const auto inner = access.value().kind;
-            if (inner != EK::NamedValue && inner != EK::HierarchicalValue && inner != EK::MemberAccess)
-                return referenceName(access.value());
-            auto base = referenceName(access.value());
-            return base.empty() ? std::string{} : base + "." + std::string(access.member.name);
-        }
-        case EK::ElementSelect:
-            return referenceName(expr.as<slang::ast::ElementSelectExpression>().value());
-        case EK::RangeSelect:
-            return referenceName(expr.as<slang::ast::RangeSelectExpression>().value());
-        default:
-            return {};
+    case EK::NamedValue:
+        return std::string(expr.as<slang::ast::NamedValueExpression>().symbol.name);
+    case EK::HierarchicalValue:
+        return expr.as<slang::ast::HierarchicalValueExpression>().symbol.getHierarchicalPath();
+    case EK::MemberAccess: {
+        const auto& access = expr.as<slang::ast::MemberAccessExpression>();
+        const auto inner = access.value().kind;
+        if (inner != EK::NamedValue && inner != EK::HierarchicalValue && inner != EK::MemberAccess)
+            return referenceName(access.value());
+        auto base = referenceName(access.value());
+        return base.empty() ? std::string{} : base + "." + std::string(access.member.name);
+    }
+    case EK::ElementSelect:
+        return referenceName(expr.as<slang::ast::ElementSelectExpression>().value());
+    case EK::RangeSelect:
+        return referenceName(expr.as<slang::ast::RangeSelectExpression>().value());
+    default:
+        return {};
     }
 }
 
@@ -630,79 +628,78 @@ void appendSignalReads(SignalBits signal, const slang::ast::Expression& expr, st
 void collectReads(const slang::ast::Expression& expr, std::vector<SignalBits>& reads) {
     using EK = slang::ast::ExpressionKind;
     switch (expr.kind) {
-        case EK::NamedValue:
-        case EK::HierarchicalValue:
-        case EK::MemberAccess:
-        case EK::ElementSelect:
-        case EK::RangeSelect:
-            if (auto signal = signalBits(expr)) {
-                appendSignalReads(std::move(*signal), expr, reads);
-            }
-            else if (expr.kind == EK::MemberAccess)
-                collectReads(expr.as<slang::ast::MemberAccessExpression>().value(), reads);
-            else if (expr.kind == EK::ElementSelect) {
-                const auto& select = expr.as<slang::ast::ElementSelectExpression>();
-                collectReads(select.value(), reads);
-                if (!select.selector().getConstant())
-                    collectReads(select.selector(), reads);
-            } else if (expr.kind == EK::RangeSelect) {
-                const auto& select = expr.as<slang::ast::RangeSelectExpression>();
-                collectReads(select.value(), reads);
-                if (!select.left().getConstant())
-                    collectReads(select.left(), reads);
-            }
-            return;
-        case EK::UnaryOp:
-            collectReads(expr.as<slang::ast::UnaryExpression>().operand(), reads);
-            return;
-        case EK::BinaryOp: {
-            const auto& binary = expr.as<slang::ast::BinaryExpression>();
-            collectReads(binary.left(), reads);
-            collectReads(binary.right(), reads);
-            return;
+    case EK::NamedValue:
+    case EK::HierarchicalValue:
+    case EK::MemberAccess:
+    case EK::ElementSelect:
+    case EK::RangeSelect:
+        if (auto signal = signalBits(expr)) {
+            appendSignalReads(std::move(*signal), expr, reads);
+        } else if (expr.kind == EK::MemberAccess)
+            collectReads(expr.as<slang::ast::MemberAccessExpression>().value(), reads);
+        else if (expr.kind == EK::ElementSelect) {
+            const auto& select = expr.as<slang::ast::ElementSelectExpression>();
+            collectReads(select.value(), reads);
+            if (!select.selector().getConstant())
+                collectReads(select.selector(), reads);
+        } else if (expr.kind == EK::RangeSelect) {
+            const auto& select = expr.as<slang::ast::RangeSelectExpression>();
+            collectReads(select.value(), reads);
+            if (!select.left().getConstant())
+                collectReads(select.left(), reads);
         }
-        case EK::ConditionalOp: {
-            const auto& conditional = expr.as<slang::ast::ConditionalExpression>();
-            for (const auto& condition : conditional.conditions)
-                collectReads(*condition.expr, reads);
-            collectReads(conditional.left(), reads);
-            collectReads(conditional.right(), reads);
-            return;
-        }
-        case EK::Inside: {
-            const auto& inside = expr.as<slang::ast::InsideExpression>();
-            collectReads(inside.left(), reads);
-            for (const auto* range : inside.rangeList())
-                collectReads(*range, reads);
-            return;
-        }
-        case EK::ValueRange: {
-            const auto& range = expr.as<slang::ast::ValueRangeExpression>();
-            collectReads(range.left(), reads);
-            collectReads(range.right(), reads);
-            return;
-        }
-        case EK::SimpleAssignmentPattern:
-        case EK::StructuredAssignmentPattern:
-        case EK::ReplicatedAssignmentPattern:
-        case EK::Concatenation:
-            for (const auto* operand : positionalOperands(expr))
-                if (operand)
-                    collectReads(*operand, reads);
-            return;
-        case EK::Replication:
-            collectReads(expr.as<slang::ast::ReplicationExpression>().concat(), reads);
-            return;
-        case EK::Conversion:
-            collectReads(expr.as<slang::ast::ConversionExpression>().operand(), reads);
-            return;
-        case EK::Call:
-            for (const auto* arg : callReads(expr.as<slang::ast::CallExpression>()))
-                if (arg)
-                    collectReads(*arg, reads);
-            return;
-        default:
-            return;
+        return;
+    case EK::UnaryOp:
+        collectReads(expr.as<slang::ast::UnaryExpression>().operand(), reads);
+        return;
+    case EK::BinaryOp: {
+        const auto& binary = expr.as<slang::ast::BinaryExpression>();
+        collectReads(binary.left(), reads);
+        collectReads(binary.right(), reads);
+        return;
+    }
+    case EK::ConditionalOp: {
+        const auto& conditional = expr.as<slang::ast::ConditionalExpression>();
+        for (const auto& condition : conditional.conditions)
+            collectReads(*condition.expr, reads);
+        collectReads(conditional.left(), reads);
+        collectReads(conditional.right(), reads);
+        return;
+    }
+    case EK::Inside: {
+        const auto& inside = expr.as<slang::ast::InsideExpression>();
+        collectReads(inside.left(), reads);
+        for (const auto* range : inside.rangeList())
+            collectReads(*range, reads);
+        return;
+    }
+    case EK::ValueRange: {
+        const auto& range = expr.as<slang::ast::ValueRangeExpression>();
+        collectReads(range.left(), reads);
+        collectReads(range.right(), reads);
+        return;
+    }
+    case EK::SimpleAssignmentPattern:
+    case EK::StructuredAssignmentPattern:
+    case EK::ReplicatedAssignmentPattern:
+    case EK::Concatenation:
+        for (const auto* operand : positionalOperands(expr))
+            if (operand)
+                collectReads(*operand, reads);
+        return;
+    case EK::Replication:
+        collectReads(expr.as<slang::ast::ReplicationExpression>().concat(), reads);
+        return;
+    case EK::Conversion:
+        collectReads(expr.as<slang::ast::ConversionExpression>().operand(), reads);
+        return;
+    case EK::Call:
+        for (const auto* arg : callReads(expr.as<slang::ast::CallExpression>()))
+            if (arg)
+                collectReads(*arg, reads);
+        return;
+    default:
+        return;
     }
 }
 
@@ -716,54 +713,54 @@ void feedingBits(const slang::ast::Expression& expr, BitRange want, std::vector<
     if (want.empty())
         return;
     switch (expr.kind) {
-        case EK::NamedValue:
-        case EK::HierarchicalValue:
-        case EK::MemberAccess:
-        case EK::ElementSelect:
-        case EK::RangeSelect:
-            if (auto signal = signalBits(expr)) {
-                if (signal->exact)
-                    signal->bits = intersect(shifted(want, signal->bits.lo), signal->bits);
-                logic |= !signal->exact || signal->stride != 0;
-                appendSignalReads(std::move(*signal), expr, reads);
-                return;
-            }
-            break;
-        case EK::SimpleAssignmentPattern:
-        case EK::StructuredAssignmentPattern:
-        case EK::ReplicatedAssignmentPattern:
-        case EK::Concatenation: {
-            const auto operands = positionalOperands(expr);
-            if (std::any_of(operands.begin(), operands.end(),
-                            [](const auto* operand) { return !operand || widthOf(*operand) == kAllBits; }))
-                break;
-            // In source order; the last operand holds the least significant bits.
-            int64_t offset = 0;
-            for (const auto* operand : operands)
-                offset += widthOf(*operand);
-            for (const auto* operand : operands) {
-                offset -= widthOf(*operand);
-                feedingBits(*operand, shifted(want, -offset), reads, logic);
-            }
+    case EK::NamedValue:
+    case EK::HierarchicalValue:
+    case EK::MemberAccess:
+    case EK::ElementSelect:
+    case EK::RangeSelect:
+        if (auto signal = signalBits(expr)) {
+            if (signal->exact)
+                signal->bits = intersect(shifted(want, signal->bits.lo), signal->bits);
+            logic |= !signal->exact || signal->stride != 0;
+            appendSignalReads(std::move(*signal), expr, reads);
             return;
         }
-        case EK::Replication:
-            // Every copy holds all bits of the replicated value.
-            feedingBits(expr.as<slang::ast::ReplicationExpression>().concat(), {}, reads, logic);
-            return;
-        case EK::Conversion: {
-            const auto& operand = expr.as<slang::ast::ConversionExpression>().operand();
-            const auto width = widthOf(operand);
-            if (width == kAllBits || widthOf(expr) == kAllBits)
-                break;
-            // Bits past the operand's width are a zero or a sign extension.
-            feedingBits(operand, want, reads, logic);
-            if (want.hi > width && operand.type->isSigned())
-                feedingBits(operand, {width - 1, width}, reads, logic);
-            return;
-        }
-        default:
+        break;
+    case EK::SimpleAssignmentPattern:
+    case EK::StructuredAssignmentPattern:
+    case EK::ReplicatedAssignmentPattern:
+    case EK::Concatenation: {
+        const auto operands = positionalOperands(expr);
+        if (std::any_of(operands.begin(), operands.end(),
+                        [](const auto* operand) { return !operand || widthOf(*operand) == kAllBits; }))
             break;
+        // In source order; the last operand holds the least significant bits.
+        int64_t offset = 0;
+        for (const auto* operand : operands)
+            offset += widthOf(*operand);
+        for (const auto* operand : operands) {
+            offset -= widthOf(*operand);
+            feedingBits(*operand, shifted(want, -offset), reads, logic);
+        }
+        return;
+    }
+    case EK::Replication:
+        // Every copy holds all bits of the replicated value.
+        feedingBits(expr.as<slang::ast::ReplicationExpression>().concat(), {}, reads, logic);
+        return;
+    case EK::Conversion: {
+        const auto& operand = expr.as<slang::ast::ConversionExpression>().operand();
+        const auto width = widthOf(operand);
+        if (width == kAllBits || widthOf(expr) == kAllBits)
+            break;
+        // Bits past the operand's width are a zero or a sign extension.
+        feedingBits(operand, want, reads, logic);
+        if (want.hi > width && operand.type->isSigned())
+            feedingBits(operand, {width - 1, width}, reads, logic);
+        return;
+    }
+    default:
+        break;
     }
     const auto before = reads.size();
     collectReads(expr, reads);
@@ -866,7 +863,8 @@ std::vector<BitRange> feedRanges(const std::vector<const slang::ast::Expression*
     for (const auto* value : values)
         if (value)
             collectReads(*value, reads);
-    const bool named = std::any_of(reads.begin(), reads.end(), [&](const SignalBits& read) { return read.name == name; });
+    const bool named =
+        std::any_of(reads.begin(), reads.end(), [&](const SignalBits& read) { return read.name == name; });
     return named ? std::vector<BitRange>{} : std::vector<BitRange>{BitRange{}};
 }
 
@@ -901,10 +899,10 @@ struct Driver {
     int64_t width = kAllBits; // the width of the part of the LHS driving `target`
     bool logic = false;       // a compound assignment (`x |= y`) computes its value
     const slang::ast::Expression* target_expr = nullptr; // a dynamic write: its index controls
-    const slang::ast::Expression* value = nullptr;     // an assign: the value it writes
-    const slang::ast::InstanceSymbol* child = nullptr; // a child output: the child,
-    const slang::ast::ValueSymbol* port = nullptr;     // the port's net or variable inside it,
-    std::string child_path;                            // and the child's path below the instance
+    const slang::ast::Expression* value = nullptr;       // an assign: the value it writes
+    const slang::ast::InstanceSymbol* child = nullptr;   // a child output: the child,
+    const slang::ast::ValueSymbol* port = nullptr;       // the port's net or variable inside it,
+    std::string child_path;                              // and the child's path below the instance
     // A clocked write in a generate block to a variable declared outside it:
     // the flop's path below the instance (the writing scope, then the name).
     std::string flop_path;
@@ -934,9 +932,8 @@ struct InstanceFrame {
 void addDriver(const slang::ast::Expression& lhs, int64_t offset, const Driver& source, InstanceFacts& facts) {
     if (lhs.kind == slang::ast::ExpressionKind::Concatenation) {
         const auto operands = lhs.as<slang::ast::ConcatenationExpression>().operands();
-        const bool sized = std::none_of(operands.begin(), operands.end(), [](const auto* operand) {
-            return !operand || widthOf(*operand) == kAllBits;
-        });
+        const bool sized = std::none_of(operands.begin(), operands.end(),
+                                        [](const auto* operand) { return !operand || widthOf(*operand) == kAllBits; });
         if (sized)
             for (const auto* operand : operands)
                 offset += widthOf(*operand);
@@ -1001,103 +998,103 @@ void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_pa
     facts.scopes.emplace(rel_path, &scope);
     for (const auto& member : instanceMembers(scope)) {
         switch (member.kind) {
-            case SK::ContinuousAssign: {
-                DriverCollector collector(facts);
-                member.as<slang::ast::ContinuousAssignSymbol>().getAssignment().visit(collector);
-                break;
+        case SK::ContinuousAssign: {
+            DriverCollector collector(facts);
+            member.as<slang::ast::ContinuousAssignSymbol>().getAssignment().visit(collector);
+            break;
+        }
+        case SK::Net: {
+            // A net declaration assignment drives the net continuously.
+            const auto& net = member.as<slang::ast::NetSymbol>();
+            if (const auto* init = net.getInitializer()) {
+                Driver driver;
+                driver.target = {0, widthOf(&net.getType())};
+                driver.width = driver.target.hi;
+                driver.value = init;
+                facts.drivers[&net].push_back(std::move(driver));
             }
-            case SK::Net: {
-                // A net declaration assignment drives the net continuously.
-                const auto& net = member.as<slang::ast::NetSymbol>();
-                if (const auto* init = net.getInitializer()) {
+            break;
+        }
+        case SK::ProceduralBlock: {
+            const auto& block = member.as<slang::ast::ProceduralBlockSymbol>();
+            using PK = slang::ast::ProceduralBlockKind;
+            const auto& body = block.getBody();
+            const bool combinational =
+                block.procedureKind == PK::AlwaysComb || block.procedureKind == PK::AlwaysLatch ||
+                (block.procedureKind == PK::Always && body.kind == slang::ast::StatementKind::Timed &&
+                 levelSensitive(body.as<slang::ast::TimedStatement>().timing));
+            if (combinational) {
+                std::vector<AssignInfo> writes;
+                collectAssignments(body, writes);
+                const slang::ast::AssignmentExpression* last = nullptr;
+                for (const auto& write : writes) {
+                    if (write.assignment == last)
+                        continue;
+                    last = write.assignment;
+                    Driver source;
+                    source.value = &write.assignment->right();
+                    source.guards = write.guards;
+                    source.logic = write.assignment->isCompound() || !source.guards.empty();
+                    addDriver(write.assignment->left(), 0, source, facts);
+                }
+            } else if (block.procedureKind == PK::AlwaysFF || block.procedureKind == PK::Always) {
+                // Field and slice writers can have a different name from
+                // the aggregate read, even in the same scope.
+                std::vector<AssignInfo> writes;
+                collectAssignments(body, writes);
+                const SliceWriters writers(scope, writes);
+                for (const auto& write : writes) {
+                    if (!write.target || write.lhs_name.empty() ||
+                        (rel_path.empty() && write.target->kind == slang::ast::ExpressionKind::NamedValue))
+                        continue;
                     Driver driver;
-                    driver.target = {0, widthOf(&net.getType())};
-                    driver.width = driver.target.hi;
-                    driver.value = init;
-                    facts.drivers[&net].push_back(std::move(driver));
+                    driver.flop_path =
+                        rel_path + "." + write.lhs_name + writers.suffix(write.lhs_name, *write.target, dynamic);
+                    addDriver(*write.target, 0, driver, facts);
                 }
-                break;
             }
-            case SK::ProceduralBlock: {
-                const auto& block = member.as<slang::ast::ProceduralBlockSymbol>();
-                using PK = slang::ast::ProceduralBlockKind;
-                const auto& body = block.getBody();
-                const bool combinational =
-                    block.procedureKind == PK::AlwaysComb || block.procedureKind == PK::AlwaysLatch ||
-                    (block.procedureKind == PK::Always && body.kind == slang::ast::StatementKind::Timed &&
-                     levelSensitive(body.as<slang::ast::TimedStatement>().timing));
-                if (combinational) {
-                    std::vector<AssignInfo> writes;
-                    collectAssignments(body, writes);
-                    const slang::ast::AssignmentExpression* last = nullptr;
-                    for (const auto& write : writes) {
-                        if (write.assignment == last)
-                            continue;
-                        last = write.assignment;
-                        Driver source;
-                        source.value = &write.assignment->right();
-                        source.guards = write.guards;
-                        source.logic = write.assignment->isCompound() || !source.guards.empty();
-                        addDriver(write.assignment->left(), 0, source, facts);
-                    }
-                } else if (block.procedureKind == PK::AlwaysFF || block.procedureKind == PK::Always) {
-                    // Field and slice writers can have a different name from
-                    // the aggregate read, even in the same scope.
-                    std::vector<AssignInfo> writes;
-                    collectAssignments(body, writes);
-                    const SliceWriters writers(scope, writes);
-                    for (const auto& write : writes) {
-                        if (!write.target || write.lhs_name.empty() ||
-                            (rel_path.empty() && write.target->kind == slang::ast::ExpressionKind::NamedValue))
-                            continue;
-                        Driver driver;
-                        driver.flop_path =
-                            rel_path + "." + write.lhs_name + writers.suffix(write.lhs_name, *write.target, dynamic);
-                        addDriver(*write.target, 0, driver, facts);
-                    }
-                }
-                break;
+            break;
+        }
+        case SK::Instance: {
+            const auto& child = member.as<slang::ast::InstanceSymbol>();
+            Driver source;
+            source.child = &child;
+            source.child_path = rel_path + "." + instanceName(child);
+            for (const auto* conn : child.getPortConnections()) {
+                if (!conn || conn->port.kind != SK::Port)
+                    continue;
+                const auto& port = conn->port.as<slang::ast::PortSymbol>();
+                if (port.direction != slang::ast::ArgumentDirection::Out || !port.internalSymbol ||
+                    !slang::ast::ValueSymbol::isKind(port.internalSymbol->kind))
+                    continue;
+                const auto* expr = conn->getExpression();
+                if (!expr || expr->kind != slang::ast::ExpressionKind::Assignment)
+                    continue;
+                // slang models an output connection as `net = port`.
+                source.port = &port.internalSymbol->as<slang::ast::ValueSymbol>();
+                addDriver(expr->as<slang::ast::AssignmentExpression>().left(), 0, source, facts);
             }
-            case SK::Instance: {
-                const auto& child = member.as<slang::ast::InstanceSymbol>();
-                Driver source;
-                source.child = &child;
-                source.child_path = rel_path + "." + instanceName(child);
-                for (const auto* conn : child.getPortConnections()) {
-                    if (!conn || conn->port.kind != SK::Port)
-                        continue;
-                    const auto& port = conn->port.as<slang::ast::PortSymbol>();
-                    if (port.direction != slang::ast::ArgumentDirection::Out || !port.internalSymbol ||
-                        !slang::ast::ValueSymbol::isKind(port.internalSymbol->kind))
-                        continue;
-                    const auto* expr = conn->getExpression();
-                    if (!expr || expr->kind != slang::ast::ExpressionKind::Assignment)
-                        continue;
-                    // slang models an output connection as `net = port`.
-                    source.port = &port.internalSymbol->as<slang::ast::ValueSymbol>();
-                    addDriver(expr->as<slang::ast::AssignmentExpression>().left(), 0, source, facts);
-                }
+            break;
+        }
+        case SK::GenerateBlock: {
+            const auto& gen = member.as<slang::ast::GenerateBlockSymbol>();
+            if (gen.isUninstantiated)
                 break;
+            const auto name = gen.getExternalName();
+            collectScopeFacts(gen, name.empty() ? rel_path : rel_path + "." + name, facts);
+            break;
+        }
+        case SK::GenerateBlockArray: {
+            const auto& array = member.as<slang::ast::GenerateBlockArraySymbol>();
+            for (const auto* entry : array.entries) {
+                if (!entry || entry->isUninstantiated)
+                    continue;
+                collectScopeFacts(*entry, rel_path + "." + generateBlockName(*entry), facts);
             }
-            case SK::GenerateBlock: {
-                const auto& gen = member.as<slang::ast::GenerateBlockSymbol>();
-                if (gen.isUninstantiated)
-                    break;
-                const auto name = gen.getExternalName();
-                collectScopeFacts(gen, name.empty() ? rel_path : rel_path + "." + name, facts);
-                break;
-            }
-            case SK::GenerateBlockArray: {
-                const auto& array = member.as<slang::ast::GenerateBlockArraySymbol>();
-                for (const auto* entry : array.entries) {
-                    if (!entry || entry->isUninstantiated)
-                        continue;
-                    collectScopeFacts(*entry, rel_path + "." + generateBlockName(*entry), facts);
-                }
-                break;
-            }
-            default:
-                break;
+            break;
+        }
+        default:
+            break;
         }
     }
 }
@@ -1156,8 +1153,7 @@ thread_local WalkMemo* g_walk_memo = nullptr;
 // as final.
 class HierarchyWalk {
 public:
-    HierarchyWalk(const std::unordered_map<std::string, FFNode*>& output_map, WalkMemo& memo,
-                  InstanceFactsCache& facts)
+    HierarchyWalk(const std::unordered_map<std::string, FFNode*>& output_map, WalkMemo& memo, InstanceFactsCache& facts)
         : output_map_(output_map), memo_(memo), facts_(facts) {}
 
     // Bits `bits` of `name` as read in `scope` (a generate path, empty for
@@ -1335,9 +1331,9 @@ private:
                 for (const auto* other : active)
                     logic |= other != driver && !intersect(intersect(driver->target, other->target), bits).empty();
                 const auto value_bits =
-                    driver->exact
-                        ? shifted(intersect(bits, driver->target), driver->offset - driver->target.lo)
-                        : BitRange{driver->offset, driver->width == kAllBits ? kAllBits : driver->offset + driver->width};
+                    driver->exact ? shifted(intersect(bits, driver->target), driver->offset - driver->target.lo)
+                                  : BitRange{driver->offset,
+                                             driver->width == kAllBits ? kAllBits : driver->offset + driver->width};
                 if (driver->child) {
                     const auto& child = frames_.emplace_back(*driver->child, frame.path + driver->child_path, &frame);
                     task.pending.push_back(Pending{&child, SignalBits{driver->port, {}, value_bits}, logic});
@@ -1421,19 +1417,12 @@ static void resolveThroughHierarchy(const std::string& sig_name, const std::stri
 // reader names the whole signal): an assign's operand feeding none of them
 // (`w[0]` of `assign w = {a, b};`) is no source.
 static void resolveToFFs(
-    const std::string& sig_name,
-    const std::vector<BitRange>& ranges,
-    const std::string& inst_path,
+    const std::string& sig_name, const std::vector<BitRange>& ranges, const std::string& inst_path,
     const std::unordered_map<std::string, FFNode*>& output_map,
     const std::unordered_map<std::string, std::string>& port_map,
-    const std::unordered_map<std::string, FFNode*>& wire_map,
-    const ContAssigns& cont_assigns,
-    std::vector<FFNode*>& result,
-    bool& has_comb,
-    int depth = 0,
-    const std::vector<std::pair<std::unordered_map<std::string, std::string>,
-                                std::string>>& parent_port_chain = {})
-{
+    const std::unordered_map<std::string, FFNode*>& wire_map, const ContAssigns& cont_assigns,
+    std::vector<FFNode*>& result, bool& has_comb, int depth = 0,
+    const std::vector<std::pair<std::unordered_map<std::string, std::string>, std::string>>& parent_port_chain = {}) {
     // Let the cycle-aware iterative walk finish long chains of aliases.
     if (depth > 10) {
         resolveThroughHierarchy(sig_name, inst_path, ranges, output_map, result, has_comb);
@@ -1457,8 +1446,8 @@ static void resolveToFFs(
             const auto rhs_ranges = feedRanges(it->second.values, rhs, ranges);
             if (rhs_ranges.empty())
                 continue;
-            resolveToFFs(rhs, rhs_ranges, inst_path, output_map, port_map, wire_map,
-                         cont_assigns, result, has_comb, depth + 1, parent_port_chain);
+            resolveToFFs(rhs, rhs_ranges, inst_path, output_map, port_map, wire_map, cont_assigns, result, has_comb,
+                         depth + 1, parent_port_chain);
         }
         return;
     }
@@ -1542,29 +1531,18 @@ static void processBlockEdges(
 // Reuses the surrounding instance's port_map / wire_map / cont_assigns since
 // generate blocks share scope with their enclosing module body.
 static void processScopeForEdges(
-    const slang::ast::Scope& scope,
-    const slang::ast::InstanceSymbol& enclosing_inst,
-    const std::string& path_prefix,
+    const slang::ast::Scope& scope, const slang::ast::InstanceSymbol& enclosing_inst, const std::string& path_prefix,
     const std::unordered_map<std::string, FFNode*>& output_map,
-    const std::unordered_map<std::string, FFNode*>& combined_wire_map,
-    std::vector<FFEdge>& edges,
-    const std::vector<std::pair<std::unordered_map<std::string, std::string>,
-                                std::string>>& parent_port_chain,
-    const std::unordered_map<std::string, std::string>& enclosing_port_map,
-    const ContAssigns& cont_assigns);
+    const std::unordered_map<std::string, FFNode*>& combined_wire_map, std::vector<FFEdge>& edges,
+    const std::vector<std::pair<std::unordered_map<std::string, std::string>, std::string>>& parent_port_chain,
+    const std::unordered_map<std::string, std::string>& enclosing_port_map, const ContAssigns& cont_assigns);
 
 static void processGenerateBlocks(
-    const slang::ast::Scope& scope,
-    const slang::ast::InstanceSymbol& enclosing_inst,
-    const std::string& inst_path,
+    const slang::ast::Scope& scope, const slang::ast::InstanceSymbol& enclosing_inst, const std::string& inst_path,
     const std::unordered_map<std::string, FFNode*>& output_map,
-    const std::unordered_map<std::string, FFNode*>& combined_wire_map,
-    std::vector<FFEdge>& edges,
-    const std::vector<std::pair<std::unordered_map<std::string, std::string>,
-                                std::string>>& parent_port_chain,
-    const std::unordered_map<std::string, std::string>& enclosing_port_map,
-    const ContAssigns& cont_assigns)
-{
+    const std::unordered_map<std::string, FFNode*>& combined_wire_map, std::vector<FFEdge>& edges,
+    const std::vector<std::pair<std::unordered_map<std::string, std::string>, std::string>>& parent_port_chain,
+    const std::unordered_map<std::string, std::string>& enclosing_port_map, const ContAssigns& cont_assigns) {
     for (auto& member : scope.members()) {
         if (member.kind == slang::ast::SymbolKind::GenerateBlock) {
             auto& gen = member.as<slang::ast::GenerateBlockSymbol>();
@@ -1601,17 +1579,11 @@ static void processInstanceEdges(
                                 std::string>>& parent_port_chain);
 
 static void processScopeForEdges(
-    const slang::ast::Scope& scope,
-    const slang::ast::InstanceSymbol& enclosing_inst,
-    const std::string& path_prefix,
+    const slang::ast::Scope& scope, const slang::ast::InstanceSymbol& enclosing_inst, const std::string& path_prefix,
     const std::unordered_map<std::string, FFNode*>& output_map,
-    const std::unordered_map<std::string, FFNode*>& combined_wire_map,
-    std::vector<FFEdge>& edges,
-    const std::vector<std::pair<std::unordered_map<std::string, std::string>,
-                                std::string>>& parent_port_chain,
-    const std::unordered_map<std::string, std::string>& enclosing_port_map,
-    const ContAssigns& cont_assigns)
-{
+    const std::unordered_map<std::string, FFNode*>& combined_wire_map, std::vector<FFEdge>& edges,
+    const std::vector<std::pair<std::unordered_map<std::string, std::string>, std::string>>& parent_port_chain,
+    const std::unordered_map<std::string, std::string>& enclosing_port_map, const ContAssigns& cont_assigns) {
     DynamicWriters dynamic(scope);
     for (auto& body_member : instanceMembers(scope)) {
         // Module instances inside a generate block must still be walked
@@ -1769,7 +1741,8 @@ void ConnectivityBuilder::findFFtoFFEdges(
 
     // The elaborated tops only, as in FFClassifier::analyze().
     for (const auto* inst : compilation_.getRoot().topInstances) {
-        if (!inst) continue;
+        if (!inst)
+            continue;
         processInstanceEdges(*inst, std::string(inst->name), output_map, empty_wire_map, edges_);
     }
 }

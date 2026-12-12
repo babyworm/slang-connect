@@ -136,26 +136,25 @@ FilelistExpansion expandFilelists(const std::vector<std::string>& args) {
 /// warnings it holds back, so a failed run shows what broke without the noise.
 class ErrorsOnlyClient : public slang::DiagnosticClient {
 public:
-    explicit ErrorsOnlyClient(std::shared_ptr<slang::TextDiagnosticClient> text) :
-        text_(std::move(text)) {}
+    explicit ErrorsOnlyClient(std::shared_ptr<slang::TextDiagnosticClient> text) : text_(std::move(text)) {}
 
     void report(const slang::ReportedDiagnostic& diagnostic) override {
         switch (diagnostic.severity) {
-            case slang::DiagnosticSeverity::Error:
-            case slang::DiagnosticSeverity::Fatal:
-                showNotes_ = true;
+        case slang::DiagnosticSeverity::Error:
+        case slang::DiagnosticSeverity::Fatal:
+            showNotes_ = true;
+            text_->report(diagnostic);
+            break;
+        case slang::DiagnosticSeverity::Note:
+            if (showNotes_)
                 text_->report(diagnostic);
-                break;
-            case slang::DiagnosticSeverity::Note:
-                if (showNotes_)
-                    text_->report(diagnostic);
-                break;
-            case slang::DiagnosticSeverity::Warning:
-                showNotes_ = false;
-                ++heldBackWarnings_;
-                break;
-            default:
-                break;
+            break;
+        case slang::DiagnosticSeverity::Warning:
+            showNotes_ = false;
+            ++heldBackWarnings_;
+            break;
+        default:
+            break;
         }
     }
 
@@ -271,8 +270,7 @@ struct SlangOutput {
 
 /// Runs a driver step with slang's console output captured, so its messages
 /// can be given the svlens prefix (and folded into the one-line error).
-template <typename Step>
-SlangOutput captureSlang(Step&& step) {
+template <typename Step> SlangOutput captureSlang(Step&& step) {
     SlangOutput result;
     {
         auto guard = slang::OS::captureOutput();
@@ -289,8 +287,7 @@ SlangOutput captureSlang(Step&& step) {
 /// errors names (slang quotes the offending argument: "unknown command line
 /// argument '-sverilog'"), or an empty string when the errors are about other
 /// arguments, for example a typo on the svlens command line.
-std::string rejectedFilelistOption(std::span<const std::string> errors,
-                                   const std::vector<std::string>& forwarded) {
+std::string rejectedFilelistOption(std::span<const std::string> errors, const std::vector<std::string>& forwarded) {
     for (std::string_view error : errors) {
         // The suggestion in "..., did you mean '--top'?" is not the culprit.
         if (auto suggestion = error.find(", did you mean"); suggestion != std::string_view::npos)
@@ -366,8 +363,7 @@ std::string CompilationSession::reportCompilationErrors(size_t errorCount) {
         engine.issue(diagnostic);
         if (!diagnostic.isError())
             continue;
-        if (diagnostic.code == slang::diag::UnknownModule ||
-            diagnostic.code == slang::diag::UnknownInterface)
+        if (diagnostic.code == slang::diag::UnknownModule || diagnostic.code == slang::diag::UnknownInterface)
             unknownModule = true;
         if (diagnostic.code == slang::diag::InvalidTopModule)
             invalidTop = true;
@@ -383,10 +379,9 @@ std::string CompilationSession::reportCompilationErrors(size_t errorCount) {
     emit(std::move(report));
 
     if (unknownModule) {
-        hints_.push_back(
-            "an unknown module or interface usually means its source file is missing from the "
-            "input; to treat such instances as black boxes (e.g. vendor IP without RTL), add the "
-            "slang pass-through flag --ignore-unknown-modules");
+        hints_.push_back("an unknown module or interface usually means its source file is missing from the "
+                         "input; to treat such instances as black boxes (e.g. vendor IP without RTL), add the "
+                         "slang pass-through flag --ignore-unknown-modules");
     }
 
     std::vector<std::string> missingTops;
@@ -399,14 +394,13 @@ std::string CompilationSession::reportCompilationErrors(size_t errorCount) {
 
     const std::string summary = std::to_string(errorCount) + " error(s); see the diagnostics above";
     if (missingTops.size() == 1)
-        return "top module '" + missingTops.front() +
-               "' not found in the compiled sources (compilation reported " + summary + ")";
+        return "top module '" + missingTops.front() + "' not found in the compiled sources (compilation reported " +
+               summary + ")";
     if (!missingTops.empty()) {
         std::string names;
         for (const auto& name : missingTops)
             names += (names.empty() ? "'" : ", '") + name + "'";
-        return "top modules " + names + " not found in the compiled sources (compilation reported " +
-               summary + ")";
+        return "top modules " + names + " not found in the compiled sources (compilation reported " + summary + ")";
     }
     return "compilation failed with " + summary;
 }
@@ -485,14 +479,13 @@ bool CompilationSession::compile(const std::vector<std::string>& args,
         // "unknown command line argument '--x'" reads as every mode's own
         // "unknown option '--x' (see 'svlens help <mode>')", and so on.
         parsed.err = svlensCommandLineErrors(parsed.err, mode_);
-        const auto rejected =
-            rejectedFilelistOption(driver_->cmdLine.getErrors(), expansion.forwardedOptions);
+        const auto rejected = rejectedFilelistOption(driver_->cmdLine.getErrors(), expansion.forwardedOptions);
         if (!rejected.empty()) {
-            hints_.push_back(
-                "'" + rejected + "' comes from a filelist: filelist options that svlens does not "
-                "handle itself are passed to slang unchanged; to skip a simulator-only option, "
-                "put --cmd-ignore <option>,<number of values> before -f (for example "
-                "--cmd-ignore -sverilog,0)");
+            hints_.push_back("'" + rejected +
+                             "' comes from a filelist: filelist options that svlens does not "
+                             "handle itself are passed to slang unchanged; to skip a simulator-only option, "
+                             "put --cmd-ignore <option>,<number of values> before -f (for example "
+                             "--cmd-ignore -sverilog,0)");
         }
         return failWithHints(relay(std::move(parsed), "invalid compiler option (slang's error is shown above)"));
     }

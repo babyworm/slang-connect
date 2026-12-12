@@ -82,8 +82,7 @@ public:
             if (!scope.starts_with("path="))
                 return std::nullopt;
             match.scope = scope.substr(5);
-            const bool pathMatches =
-                requirePath ? match.scope == fullPath : connect::globMatch(match.scope, fullPath);
+            const bool pathMatches = requirePath ? match.scope == fullPath : connect::globMatch(match.scope, fullPath);
             return pathMatches ? std::optional<Match>(match) : std::nullopt;
         };
 

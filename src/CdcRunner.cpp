@@ -13,10 +13,19 @@ namespace {
 // may appear only once: a second --sdc or --waiver used to replace the first
 // silently, which made the gate depend on argument order.
 const std::unordered_set<std::string>& cdcValueOptions() {
-    static const std::unordered_set<std::string> kOptions = {
-        "-o",           "--output",     "--top",        "--format",    "--sdc",
-        "--clock-yaml", "--waiver",     "--dump-graph", "--sync-stages", "--sync-cell",
-        "--glitch-free-mux-cell", "--cdc-config", "--emit-sva"};
+    static const std::unordered_set<std::string> kOptions = {"-o",
+                                                             "--output",
+                                                             "--top",
+                                                             "--format",
+                                                             "--sdc",
+                                                             "--clock-yaml",
+                                                             "--waiver",
+                                                             "--dump-graph",
+                                                             "--sync-stages",
+                                                             "--sync-cell",
+                                                             "--glitch-free-mux-cell",
+                                                             "--cdc-config",
+                                                             "--emit-sva"};
     return kOptions;
 }
 
@@ -32,7 +41,9 @@ void cdccli::printCdcUsage() {
         std::string("svlens cdc v") + SVLENS_VERSION +
         " -- Structural clock-domain crossing analysis\n\n"
         "Usage:\n"
-        "  " + commoncli::usageLine("cdc") + "\n\n"
+        "  " +
+        commoncli::usageLine("cdc") +
+        "\n\n"
         "Required:\n"
         "  --top <module>          Top-level module name\n"
         "  <SV_FILES...> / -f / -F SystemVerilog sources or filelists\n\n"

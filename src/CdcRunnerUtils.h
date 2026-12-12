@@ -34,8 +34,8 @@ struct CdcInputs {
 /// --emit-sva. Prints an error and returns false when that is impossible.
 [[nodiscard]] bool prepareCdcOutputs(const CdcCliOptions& opts);
 
-sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compilation,
-                                                  const CdcCliOptions& opts, const CdcInputs& inputs);
+sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compilation, const CdcCliOptions& opts,
+                                                  const CdcInputs& inputs);
 
 /// Write the requested reports. Returns false (after printing an error) when
 /// any requested file cannot be written.

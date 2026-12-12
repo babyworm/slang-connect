@@ -24,8 +24,7 @@ namespace {
 fs::path writeTemp(const std::string& content) {
     static std::atomic<int> counter{0};
     auto path = fs::temp_directory_path() /
-                ("svlens_baseline_" + std::to_string(::getpid()) + "_" +
-                 std::to_string(counter++) + ".json");
+                ("svlens_baseline_" + std::to_string(::getpid()) + "_" + std::to_string(counter++) + ".json");
     std::ofstream(path, std::ios::binary) << content;
     return path;
 }
@@ -59,8 +58,7 @@ const char* kValidReport = R"({
   "raw_graph": {"nodes": [{"id": 0, "inputs": ["a", "b"], "detail": "x\"y"}]}
 })";
 
-RootMetrics root(const std::string& id, const std::string& kind, uint32_t raw, uint32_t depth,
-                 uint32_t norm = 0) {
+RootMetrics root(const std::string& id, const std::string& kind, uint32_t raw, uint32_t depth, uint32_t norm = 0) {
     return RootMetrics{id, kind, raw, depth, norm};
 }
 
@@ -75,7 +73,8 @@ BaselineReport baselineOf(std::vector<RootMetrics> roots) {
 const metrics::RootDiff& diffFor(const metrics::BaselineDiffResult& r, const std::string& id,
                                  const std::string& kind = "output") {
     for (auto& d : r.root_diffs)
-        if (d.root_id == id && d.root_kind == kind) return d;
+        if (d.root_id == id && d.root_kind == kind)
+            return d;
     FAIL("no diff for " << kind << "/" << id);
     return r.root_diffs.front();
 }
@@ -98,9 +97,9 @@ TEST_CASE("Metrics baseline: unusable files are rejected with a reason") {
 }
 
 TEST_CASE("Metrics baseline: malformed JSON is not valid JSON") {
-    for (const char* text : {"this is not json", "{\"version\": \"1.1\",}", "{\"a\": 01}",
-                             "{\"a\": \"unterminated}", "{\"a\": 1} trailing", "{\"a\": \"\\x\"}",
-                             "{\"a\": tru}", "{\"a\": [1, 2}", "{\"a\": \"\\ud800\"}"}) {
+    for (const char* text :
+         {"this is not json", "{\"version\": \"1.1\",}", "{\"a\": 01}", "{\"a\": \"unterminated}",
+          "{\"a\": 1} trailing", "{\"a\": \"\\x\"}", "{\"a\": tru}", "{\"a\": [1, 2}", "{\"a\": \"\\ud800\"}"}) {
         INFO(text);
         auto l = load(text);
         CHECK_FALSE(l.ok);
@@ -149,8 +148,7 @@ TEST_CASE("Metrics baseline: a complete report loads, skipping unrelated members
 
 TEST_CASE("Metrics baseline: a pipe is read like a file but a device is rejected") {
     // `--baseline <(git show main:metrics_report.json)` hands over a FIFO.
-    auto fifo = fs::temp_directory_path() /
-                ("svlens_baseline_fifo_" + std::to_string(::getpid()));
+    auto fifo = fs::temp_directory_path() / ("svlens_baseline_fifo_" + std::to_string(::getpid()));
     fs::remove(fifo);
     REQUIRE(::mkfifo(fifo.c_str(), 0600) == 0);
     const pid_t writer = ::fork();
@@ -162,7 +160,8 @@ TEST_CASE("Metrics baseline: a pipe is read like a file but a device is rejected
         size_t off = 0;
         while (fd >= 0 && off < len) {
             const ssize_t n = ::write(fd, kValidReport + off, len - off);
-            if (n <= 0) break;
+            if (n <= 0)
+                break;
             off += static_cast<size_t>(n);
         }
         ::_exit(fd >= 0 && off == len ? 0 : 1);
@@ -220,8 +219,7 @@ TEST_CASE("Metrics baseline: --topk and --roots mismatches make a baseline incom
         "summary": {"cones_analyzed": 0}, "roots": []})");
     REQUIRE(outputsOnly.ok);
     CHECK(metrics::baselineComparabilityError(outputsOnly.report, "outputs").empty());
-    CHECK(metrics::baselineComparabilityError(outputsOnly.report, "all").find("--roots outputs") !=
-          std::string::npos);
+    CHECK(metrics::baselineComparabilityError(outputsOnly.report, "all").find("--roots outputs") != std::string::npos);
 }
 
 TEST_CASE("Metrics baseline: measured options must match, unrecorded ones are warned about") {
@@ -303,8 +301,8 @@ TEST_CASE("Metrics baseline: another --top is rejected, another svlens version i
 }
 
 TEST_CASE("Metrics baseline diff: raw or depth growth of a matched root is a regression") {
-    auto base = baselineOf({root("y", "output", 6, 4, 4), root("z", "output", 2, 2, 2),
-                            root("d", "output", 3, 2, 3), root("n", "output", 5, 3, 5)});
+    auto base = baselineOf({root("y", "output", 6, 4, 4), root("z", "output", 2, 2, 2), root("d", "output", 3, 2, 3),
+                            root("n", "output", 5, 3, 5)});
     auto r = metrics::computeBaselineDiff(base, {root("y", "output", 8, 4, 5),   // raw grows
                                                  root("z", "output", 2, 3, 2),   // depth grows
                                                  root("d", "output", 2, 3, 2),   // raw shrinks, depth grows
@@ -326,9 +324,8 @@ TEST_CASE("Metrics baseline diff: raw or depth growth of a matched root is a reg
 
 TEST_CASE("Metrics baseline diff: new roots with logic regress, removed roots improve") {
     auto base = baselineOf({root("y", "output", 6, 4, 4), root("gone", "output", 3, 2, 3)});
-    auto r = metrics::computeBaselineDiff(base, {root("y", "output", 5, 4, 4),
-                                                 root("w", "output", 3, 3, 3),
-                                                 root("q2", "output", 0, 0, 0)});
+    auto r = metrics::computeBaselineDiff(
+        base, {root("y", "output", 5, 4, 4), root("w", "output", 3, 3, 3), root("q2", "output", 0, 0, 0)});
     CHECK(r.matched_roots == 1);
     CHECK(r.new_roots == 2);
     CHECK(r.removed_roots == 1);
@@ -411,10 +408,9 @@ TEST_CASE("Metrics baseline: a root listed twice is a pre-0.4 baseline and is re
         {"root_id": "nxt", "root_kind": "ff_d", "raw_node_count": 6, "logic_depth_est": 3,
          "normalized_transform_count": 6}]})");
     CHECK_FALSE(dup.ok);
-    CHECK(dup.error ==
-          "roots[0] and roots[2] are both ff_d 'nxt', so roots cannot be matched; this baseline "
-          "was written by an older svlens (0.3.x names roots by leaf signal), regenerate it with "
-          "this version");
+    CHECK(dup.error == "roots[0] and roots[2] are both ff_d 'nxt', so roots cannot be matched; this baseline "
+                       "was written by an older svlens (0.3.x names roots by leaf signal), regenerate it with "
+                       "this version");
 
     // The same id under two kinds is two roots.
     auto kinds = load(R"({"version": "1.1", "summary": {"cones_analyzed": 2}, "roots": [
@@ -426,25 +422,23 @@ TEST_CASE("Metrics baseline: a root listed twice is a pre-0.4 baseline and is re
 }
 
 TEST_CASE("Metrics baseline diff: roots match on kind and id, repeated keys pair in order") {
-    auto base = baselineOf({root("q", "ff_d", 2, 2), root("x", "output", 1, 1),
-                            root("x", "output", 4, 2)});
-    auto r = metrics::computeBaselineDiff(base, {root("q", "output", 2, 2),
-                                                 root("x", "output", 1, 1),
-                                                 root("x", "output", 4, 2)});
+    auto base = baselineOf({root("q", "ff_d", 2, 2), root("x", "output", 1, 1), root("x", "output", 4, 2)});
+    auto r = metrics::computeBaselineDiff(
+        base, {root("q", "output", 2, 2), root("x", "output", 1, 1), root("x", "output", 4, 2)});
     CHECK(r.matched_roots == 2);
     CHECK(r.regressions == 1); // output/q is new with logic
     CHECK(diffFor(r, "q", "output").is_new);
     CHECK(diffFor(r, "q", "ff_d").is_removed);
     for (auto& d : r.root_diffs)
-        if (d.root_id == "x") CHECK(d.raw_delta == 0);
+        if (d.root_id == "x")
+            CHECK(d.raw_delta == 0);
 }
 
 TEST_CASE("Metrics CLI: numeric options reject junk, zero and missing values") {
     auto parse = [](std::vector<const char*> args) {
         args.insert(args.begin(), "svlens-metrics");
         std::vector<std::string> compilationArgs;
-        return metrics::parseMetricsArgs(static_cast<int>(args.size()), args.data(),
-                                         compilationArgs);
+        return metrics::parseMetricsArgs(static_cast<int>(args.size()), args.data(), compilationArgs);
     };
 
     CHECK(parse({"--topk", "3"}).topK == 3);
@@ -455,8 +449,7 @@ TEST_CASE("Metrics CLI: numeric options reject junk, zero and missing values") {
         CHECK_FALSE(parse({"--max-depth", bad}).parseError.empty());
     }
     CHECK(parse({"--topk"}).parseError == "--topk requires a value");
-    CHECK(parse({"--baseline", "--fail-on-regression"}).parseError.find("requires a value") !=
-          std::string::npos);
+    CHECK(parse({"--baseline", "--fail-on-regression"}).parseError.find("requires a value") != std::string::npos);
     // Same wording as conn and all (CommonCli): "<option> given more than once".
     CHECK(parse({"--topk", "1", "--topk", "2"}).parseError == "--topk given more than once");
     CHECK(parse({"--top", "a", "--top", "b"}).parseError == "--top given more than once");

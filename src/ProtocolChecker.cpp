@@ -35,13 +35,11 @@ void ProtocolChecker::initProtocols() {
     {
         ProtocolDef axilite;
         axilite.name = "AXI4-Lite";
-        axilite.channels = {
-            {"AW", {"AWVALID", "AWREADY", "AWADDR"}, {"AWPROT"}},
-            {"W",  {"WVALID", "WREADY", "WDATA", "WSTRB"}, {}},
-            {"B",  {"BVALID", "BREADY", "BRESP"}, {}},
-            {"AR", {"ARVALID", "ARREADY", "ARADDR"}, {"ARPROT"}},
-            {"R",  {"RVALID", "RREADY", "RDATA", "RRESP"}, {}}
-        };
+        axilite.channels = {{"AW", {"AWVALID", "AWREADY", "AWADDR"}, {"AWPROT"}},
+                            {"W", {"WVALID", "WREADY", "WDATA", "WSTRB"}, {}},
+                            {"B", {"BVALID", "BREADY", "BRESP"}, {}},
+                            {"AR", {"ARVALID", "ARREADY", "ARADDR"}, {"ARPROT"}},
+                            {"R", {"RVALID", "RREADY", "RDATA", "RRESP"}, {}}};
         protocols_.push_back(std::move(axilite));
     }
 
@@ -169,8 +167,7 @@ std::vector<Issue> ProtocolChecker::check(const ConnectionGraph& graph) const {
                     // meant to be one: a VALID/READY handshake or at least two
                     // of its required signals. A lone data port such as
                     // o_rdata is ordinary memory naming, not a broken bus.
-                    if (foundRequired.empty() || missingRequired.empty() ||
-                        (!handshake && foundRequired.size() < 2))
+                    if (foundRequired.empty() || missingRequired.empty() || (!handshake && foundRequired.size() < 2))
                         continue;
 
                     std::string missingStr;
@@ -183,11 +180,10 @@ std::vector<Issue> ProtocolChecker::check(const ConnectionGraph& graph) const {
                     issue.type = Issue::Type::PROTOCOL_INCOMPLETE;
                     issue.severity = Issue::Severity::WARN;
                     issue.port = *signals.at(foundRequired[0]);
-                    issue.detail = fmt::format(
-                        "{} {} channel '{}'{}: found {}/{} required signals, missing: {}",
-                        proto.name, instPath, channel.channelName,
-                        prefix.empty() ? std::string{} : fmt::format(" (prefix '{}')", prefix),
-                        foundRequired.size(), channel.required.size(), missingStr);
+                    issue.detail = fmt::format("{} {} channel '{}'{}: found {}/{} required signals, missing: {}",
+                                               proto.name, instPath, channel.channelName,
+                                               prefix.empty() ? std::string{} : fmt::format(" (prefix '{}')", prefix),
+                                               foundRequired.size(), channel.required.size(), missingStr);
                     issues.push_back(std::move(issue));
                 }
             }

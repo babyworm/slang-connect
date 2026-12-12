@@ -21,7 +21,8 @@ namespace {
 
 fs::path writeTemp(const std::string& content, const std::string& suffix) {
     static int counter = 0;
-    auto path = fs::temp_directory_path() / ("svlens_cdc_usage_parsers_" + std::to_string(::getpid()) + "_" + std::to_string(counter++) + suffix);
+    auto path = fs::temp_directory_path() /
+                ("svlens_cdc_usage_parsers_" + std::to_string(::getpid()) + "_" + std::to_string(counter++) + suffix);
     std::ofstream(path, std::ios::binary) << content;
     return path;
 }
@@ -117,9 +118,9 @@ TEST_CASE("CDC usage: waiver entries need an id and a non-empty reason", "[cdc][
 TEST_CASE("CDC usage: a waiver file with an empty YAML document is rejected", "[cdc][waiver][usage]") {
     // loadFile used to accept a null root ('---', '~', comments only) as zero
     // waivers, while conn's --waiver and cdc's --clock-yaml reject it.
-    for (const std::string content : {std::string(), std::string("\xEF\xBB\xBF# to do\n\n"), std::string("---\n"),
-                                      std::string("...\n"), std::string("~\n"), std::string("null\n"),
-                                      std::string("--- # nothing yet\n")}) {
+    for (const std::string content :
+         {std::string(), std::string("\xEF\xBB\xBF# to do\n\n"), std::string("---\n"), std::string("...\n"),
+          std::string("~\n"), std::string("null\n"), std::string("--- # nothing yet\n")}) {
         INFO(content);
         auto path = writeTemp(content, ".yaml");
         WaiverManager mgr;
@@ -199,8 +200,8 @@ TEST_CASE("CDC usage: a conn waiver file is named as such", "[cdc][waiver][usage
 TEST_CASE("CDC usage: clock YAML with no definitions is rejected from a file too", "[cdc][clock_yaml][usage]") {
     // loadFile used to accept an empty or comment-only file that loadString
     // rejects, so --clock-yaml silently did nothing.
-    for (const std::string content : {std::string(), std::string("# clocks go here\n"),
-                                      std::string("clock_sources:\ndomain_groups:\n")}) {
+    for (const std::string content :
+         {std::string(), std::string("# clocks go here\n"), std::string("clock_sources:\ndomain_groups:\n")}) {
         auto path = writeTemp(content, ".yaml");
         ClockYamlParser fromFile;
         CHECK_FALSE(fromFile.loadFile(path.string()));

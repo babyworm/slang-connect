@@ -24,7 +24,7 @@ struct ConnInputs {
     std::optional<ExpectSpec> expect;
     std::optional<ConventionRules> convention; // set when convention checking is on
     std::optional<std::vector<UserRule>> userRules;
-    std::optional<DiffInput> baseline;         // --diff baseline
+    std::optional<DiffInput> baseline; // --diff baseline
 };
 
 // Load and validate --waiver, --expect, --convention, --user-rules and the
@@ -36,9 +36,7 @@ bool buildConnectionGraph(slang::ast::Compilation& compilation,
                           const ConnCliOptions& opts,
                           ConnectionGraph& graph);
 
-std::vector<Issue> runConnCheckers(const ConnCliOptions& opts,
-                                   const ConnectionGraph& graph,
-                                   const ConnInputs& inputs);
+std::vector<Issue> runConnCheckers(const ConnCliOptions& opts, const ConnectionGraph& graph, const ConnInputs& inputs);
 // Convenience overload that loads the input files itself; throws
 // std::runtime_error when one of them is invalid.
 std::vector<Issue> runConnCheckers(const ConnCliOptions& opts,

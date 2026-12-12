@@ -80,8 +80,7 @@ struct DiffResult {
     std::vector<DiffIssue> issuesAdded;    // active now, absent from the baseline
     std::vector<DiffIssue> issuesResolved; // in the baseline, no longer active
     bool empty() const {
-        return added.empty() && removed.empty() && changed.empty() && issuesAdded.empty() &&
-               issuesResolved.empty();
+        return added.empty() && removed.empty() && changed.empty() && issuesAdded.empty() && issuesResolved.empty();
     }
     // Changes that count as findings under --fail-on-diff: every added,
     // removed, or changed connection plus every newly appearing issue.

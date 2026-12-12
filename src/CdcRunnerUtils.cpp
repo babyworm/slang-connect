@@ -232,12 +232,8 @@ void annotateFifoTransferContracts(const slang::ast::Scope& scope, const std::st
 // `glitch_free_mux_cells: [...]` lists of module (definition) names. Both
 // keys are optional; anything else is an error naming the key. `empty` is
 // set for an empty document (0 bytes, comments only, '---'), which loads.
-bool loadCdcConfigFile(const std::string& path,
-                      std::unordered_set<std::string>& mux_out,
-                      std::unordered_set<std::string>& sync_out,
-                      std::string& error,
-                      bool& empty)
-{
+bool loadCdcConfigFile(const std::string& path, std::unordered_set<std::string>& mux_out,
+                       std::unordered_set<std::string>& sync_out, std::string& error, bool& empty) {
     empty = false;
     std::ifstream file(path);
     if (!file.is_open()) {
@@ -362,9 +358,9 @@ bool rejectDirectoryInput(const char* option, const std::string& path) {
 // The parser reports every command it reads: as a constraint, a skip count,
 // or a warning. Nothing at all means the file held no command.
 bool holdsNoSdcCommand(const sv_cdccheck::SdcConstraints& sdc) {
-    return sdc.clocks.empty() && sdc.generated_clocks.empty() && sdc.clock_groups.empty() &&
-           sdc.false_paths.empty() && sdc.max_delays.empty() && sdc.warnings.empty() &&
-           sdc.skipped_clock_groups == 0 && sdc.skipped_max_delays == 0;
+    return sdc.clocks.empty() && sdc.generated_clocks.empty() && sdc.clock_groups.empty() && sdc.false_paths.empty() &&
+           sdc.max_delays.empty() && sdc.warnings.empty() && sdc.skipped_clock_groups == 0 &&
+           sdc.skipped_max_delays == 0;
 }
 
 } // namespace
@@ -474,8 +470,8 @@ bool prepareCdcOutputs(const CdcCliOptions& opts) {
     return true;
 }
 
-sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compilation,
-                                                  const CdcCliOptions& opts, const CdcInputs& inputs) {
+sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compilation, const CdcCliOptions& opts,
+                                                  const CdcInputs& inputs) {
     compilation.getRoot();
     compilation.getAllDiagnostics();
 
@@ -681,7 +677,8 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
                 waiverUsed[index] = true;
             const auto& w = waivers[matches.front()];
             record = sv_cdccheck::WaiverRecord{w.id, w.crossing, w.pattern, w.reason, w.owner, w.date};
-        } else if (const auto it = ffLocations.find(c.dest_signal); it != ffLocations.end() &&
+        } else if (const auto it = ffLocations.find(c.dest_signal);
+                   it != ffLocations.end() &&
                    inlineWaiver.matches(compilation.getSourceManager(), it->second, {c.rule}, c.dest_signal, true)) {
             record = sv_cdccheck::WaiverRecord{};
             record->inline_comment = true;
@@ -700,8 +697,8 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         if (waiverUsed[i])
             continue;
         const auto& w = waivers[i];
-        result.unused_waivers.push_back(sv_cdccheck::WaiverRecord{w.id, w.crossing, w.pattern, w.reason, w.owner,
-                                                                  w.date});
+        result.unused_waivers.push_back(
+            sv_cdccheck::WaiverRecord{w.id, w.crossing, w.pattern, w.reason, w.owner, w.date});
         std::cerr << "svlens cdc: warning: --waiver '" << opts.waiverFile << "': waiver " << w.id
                   << " matched no crossing; remove it or update its crossing/pattern\n";
     }
@@ -722,8 +719,7 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     return result;
 }
 
-bool emitCdcReports(const CdcCliOptions& opts,
-                    const sv_cdccheck::AnalysisResult& result) {
+bool emitCdcReports(const CdcCliOptions& opts, const sv_cdccheck::AnalysisResult& result) {
     auto writeFailed = [](const fs::path& path) {
         std::cerr << "svlens cdc: error: cannot write '" << path.string()
                   << "' (permission denied, disk full, or not a writable file)\n";

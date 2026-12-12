@@ -54,11 +54,8 @@ void MarkdownReportGenerator::generate(const ReportData& data, std::ostream& out
         out << "| Severity | Type | Port | Detail |\n";
         out << "|----------|------|------|--------|\n";
         for (const auto& issue : data.active) {
-            out << fmt::format("| {} | {} | {} | {} |\n",
-                Issue::severityToString(issue.severity),
-                Issue::typeToString(issue.type),
-                cell(issue.subject()),
-                cell(issue.detail));
+            out << fmt::format("| {} | {} | {} | {} |\n", Issue::severityToString(issue.severity),
+                               Issue::typeToString(issue.type), cell(issue.subject()), cell(issue.detail));
         }
         out << "\n";
     }

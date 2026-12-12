@@ -33,10 +33,10 @@ struct ConnCliOptions {
     bool ignoreNc = false;
     bool showHelp = false;
     bool showVersion = false;
-    bool quiet = false;              // -q: write reports, print one summary line
-    std::string failOn = "info";     // error|warn|info|none: lowest severity counted in the exit code
-    bool failOnDiff = false;         // with --diff: diff changes also count toward the exit code
-    std::string parseError;          // first command-line error; validateConnOptions rejects it
+    bool quiet = false;          // -q: write reports, print one summary line
+    std::string failOn = "info"; // error|warn|info|none: lowest severity counted in the exit code
+    bool failOnDiff = false;     // with --diff: diff changes also count toward the exit code
+    std::string parseError;      // first command-line error; validateConnOptions rejects it
 };
 
 void printConnUsage();
@@ -56,8 +56,7 @@ int runConnWithCompilation(slang::ast::Compilation& compilation,
                            const ConnCliOptions& opts);
 // Same, with input files already loaded by loadConnInputs (a pipe given as
 // --diff or --waiver can be read only once).
-int runConnWithInputs(slang::ast::Compilation& compilation, const ConnCliOptions& opts,
-                      const ConnInputs& inputs);
+int runConnWithInputs(slang::ast::Compilation& compilation, const ConnCliOptions& opts, const ConnInputs& inputs);
 
 } // namespace connect
 

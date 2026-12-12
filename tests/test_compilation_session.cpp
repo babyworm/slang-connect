@@ -178,8 +178,8 @@ namespace fs = std::filesystem;
 
 struct SessionScratch {
     fs::path path;
-    explicit SessionScratch(const std::string& name) :
-        path(fs::temp_directory_path() / (name + "_" + std::to_string(::getpid()))) {
+    explicit SessionScratch(const std::string& name)
+        : path(fs::temp_directory_path() / (name + "_" + std::to_string(::getpid()))) {
         fs::remove_all(path);
         fs::create_directories(path);
     }
@@ -204,19 +204,17 @@ bool contains(const std::string& haystack, const std::string& needle) {
 TEST_CASE("CompilationSession: filelist with -I, -D and --std lines compiles", "[compilation]") {
     SessionScratch dir("svlens_session_readme_filelist");
     dir.write("rtl/include/soc_defs.svh", "`define SOC_W 8\n");
-    auto top = dir.write("rtl/top/soc_top.sv",
-                         "`include \"soc_defs.svh\"\n"
-                         "`ifndef SYNTHESIS\n"
-                         "  `error_synthesis_not_defined\n"
-                         "`endif\n"
-                         "module soc_top(output logic [`SOC_W-1:0] q);\n"
-                         "  assign q = '0;\n"
-                         "endmodule\n");
-    auto filelist = dir.write("rtl/filelist.f",
-                              "-I include\n"
-                              "-D SYNTHESIS\n"
-                              "--std 1800-2017\n"
-                              "top/soc_top.sv\n");
+    auto top = dir.write("rtl/top/soc_top.sv", "`include \"soc_defs.svh\"\n"
+                                               "`ifndef SYNTHESIS\n"
+                                               "  `error_synthesis_not_defined\n"
+                                               "`endif\n"
+                                               "module soc_top(output logic [`SOC_W-1:0] q);\n"
+                                               "  assign q = '0;\n"
+                                               "endmodule\n");
+    auto filelist = dir.write("rtl/filelist.f", "-I include\n"
+                                                "-D SYNTHESIS\n"
+                                                "--std 1800-2017\n"
+                                                "top/soc_top.sv\n");
 
     CompilationSession session;
     std::string error;
@@ -238,8 +236,7 @@ TEST_CASE("CompilationSession: two filelists with the same --std work together",
 
     CompilationSession session;
     std::string error;
-    CHECK(session.compile({"test", "--std", "1800-2017", "-f", first.string(), "-F", second.string()},
-                          &error));
+    CHECK(session.compile({"test", "--std", "1800-2017", "-f", first.string(), "-F", second.string()}, &error));
     CHECK(error.empty());
 }
 
@@ -275,9 +272,9 @@ TEST_CASE("CompilationSession: missing filelist fails and names the path", "[com
     // A misspelled extra filelist used to be ignored silently.
     CompilationSession session;
     std::string error;
-    CHECK_FALSE(session.compile({"test", "-f", "/nonexistent/defines.f",
-                                 testutils::resolveSvFixturePath("sv/clean_design.sv").string()},
-                                &error));
+    CHECK_FALSE(session.compile(
+        {"test", "-f", "/nonexistent/defines.f", testutils::resolveSvFixturePath("sv/clean_design.sv").string()},
+        &error));
     CHECK(error == "-f '/nonexistent/defines.f': cannot open file");
     CHECK_FALSE(session.hasCompilation());
 }
@@ -318,10 +315,8 @@ TEST_CASE("CompilationSession: syntax errors are shown with file, line and sourc
 TEST_CASE("CompilationSession: an unknown --top names the module", "[compilation]") {
     CompilationSession session;
     std::string error;
-    CHECK_FALSE(session.compile({"test",
-                                 testutils::resolveSvFixturePath("sv/clean_design.sv").string(),
-                                 "--top", "no_such_top"},
-                                &error));
+    CHECK_FALSE(session.compile(
+        {"test", testutils::resolveSvFixturePath("sv/clean_design.sv").string(), "--top", "no_such_top"}, &error));
     CHECK(contains(error, "top module 'no_such_top' not found"));
     CHECK(contains(session.diagnostics(), "'no_such_top'"));
 }
@@ -340,27 +335,22 @@ TEST_CASE("CompilationSession: unknown modules point to --ignore-unknown-modules
     CHECK(contains(session.diagnostics(), "--ignore-unknown-modules"));
 
     CompilationSession blackBox;
-    CHECK(blackBox.compile({"test", design.string(), "--top", "top_u", "--ignore-unknown-modules"},
-                           &error));
+    CHECK(blackBox.compile({"test", design.string(), "--top", "top_u", "--ignore-unknown-modules"}, &error));
 }
 
-TEST_CASE("CompilationSession: warnings are counted, not printed, when compilation fails",
-          "[compilation]") {
+TEST_CASE("CompilationSession: warnings are counted, not printed, when compilation fails", "[compilation]") {
     // An unknown --top leaves the real top uninstantiated, which slang also
     // reports as a warning; only the error is rendered.
     CompilationSession session;
     std::string error;
-    CHECK_FALSE(session.compile({"test",
-                                 testutils::resolveSvFixturePath("sv/clean_design.sv").string(),
-                                 "--top", "no_such_top"},
-                                &error));
+    CHECK_FALSE(session.compile(
+        {"test", testutils::resolveSvFixturePath("sv/clean_design.sv").string(), "--top", "no_such_top"}, &error));
     CHECK(contains(session.diagnostics(), "error: "));
     CHECK_FALSE(contains(session.diagnostics(), "warning:"));
     CHECK(contains(session.diagnostics(), "note: 1 warning(s) not shown"));
 }
 
-TEST_CASE("CompilationSession: --cmd-ignore hint only for options that came from a filelist",
-          "[compilation]") {
+TEST_CASE("CompilationSession: --cmd-ignore hint only for options that came from a filelist", "[compilation]") {
     SessionScratch dir("svlens_session_cmd_ignore_hint");
     dir.write("w.sv", "module w(input logic a, output logic b);\n  assign b = a;\nendmodule\n");
     auto timescale = dir.write("ts.f", "--timescale 1ns/1ps\nw.sv\n");
@@ -399,8 +389,7 @@ TEST_CASE("CompilationSession: unquoted filelist paths with spaces compile", "[c
     CHECK(fs::equivalent(session.sourceFiles()[1], dir.path / "sp ace" / "uart.sv"));
 }
 
-TEST_CASE("CompilationSession: '<option>=' with no value is an error, not a swallowed source",
-          "[compilation][fe-6]") {
+TEST_CASE("CompilationSession: '<option>=' with no value is an error, not a swallowed source", "[compilation][fe-6]") {
     // slang takes the next argument as the value of "-U=", so "-U= bad.sv w.sv"
     // used to drop bad.sv from the build and exit 0.
     SessionScratch dir("svlens_session_empty_joined");
@@ -421,8 +410,7 @@ TEST_CASE("CompilationSession: '<option>=' with no value is an error, not a swal
     CHECK(defineWithEmptyValue.compile({"svlens conn", "-DFOO=", good.string(), "--top", "w"}, &error));
 }
 
-TEST_CASE("CompilationSession: slang's errors and warnings carry the svlens mode prefix",
-          "[compilation][fe-8]") {
+TEST_CASE("CompilationSession: slang's errors and warnings carry the svlens mode prefix", "[compilation][fe-8]") {
     SessionScratch dir("svlens_session_slang_prefix");
     auto good = dir.write("w.sv", "module w(input logic a, output logic b);\n  assign b = a;\nendmodule\n");
     auto missing = (dir.path / "missing.sv").string();
@@ -452,8 +440,7 @@ TEST_CASE("CompilationSession: slang's errors and warnings carry the svlens mode
     CHECK(contains(error, "top module 'nosuch' not found"));
 
     CompilationSession warning;
-    CHECK(warning.compile({"svlens conn", good.string(), "--top", "w", "-I", (dir.path / "nodir").string()},
-                          &error));
+    CHECK(warning.compile({"svlens conn", good.string(), "--top", "w", "-I", (dir.path / "nodir").string()}, &error));
     CHECK(contains(warning.diagnostics(), "svlens conn: warning: include directory '"));
     CHECK_FALSE(contains(warning.diagnostics(), "\nwarning:"));
     CHECK_FALSE(warning.diagnostics().starts_with("warning:"));
@@ -469,8 +456,7 @@ TEST_CASE("CompilationSession: slang's errors and warnings carry the svlens mode
         "hint: '-sverilog' comes from a filelist"));
 }
 
-TEST_CASE("CompilationSession: a deleted current directory is a plain error, not a slang exception",
-          "[compilation]") {
+TEST_CASE("CompilationSession: a deleted current directory is a plain error, not a slang exception", "[compilation]") {
     // slang resolves paths against the current directory and threw
     // "filesystem error: cannot get current path" (in v0.3.7 an abort),
     // even with every input given as an absolute path.

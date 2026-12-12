@@ -158,7 +158,8 @@ void writeIssueArray(std::ostream& out, const char* name, const std::vector<Issu
     out << fmt::format("  \"{}\": [\n", name);
     for (size_t i = 0; i < issues.size(); ++i) {
         writeIssue(out, issues[i], data);
-        if (i + 1 < issues.size()) out << ",";
+        if (i + 1 < issues.size())
+            out << ",";
         out << "\n";
     }
     out << "  ],\n";

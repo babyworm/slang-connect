@@ -307,7 +307,8 @@ TEST_CASE("ConventionChecker: empty YAML body produces default-initialized rules
 TEST_CASE("ConventionChecker: invalid or ReDoS-prone regex keys are load errors", "[convention][conn-09]") {
     // These used to load and become one INFO finding that --fail-on warn
     // hides, which silently disabled the rule.
-    for (const std::string key : {"clock_pattern", "reset_pattern", "parameter_case_pattern", "typedef_suffix_pattern"}) {
+    for (const std::string key :
+         {"clock_pattern", "reset_pattern", "parameter_case_pattern", "typedef_suffix_pattern"}) {
         auto error = loadError("conv_bad_regex", key + ": \"((\"\n");
         INFO(error);
         CHECK(error.find("key '" + key + "' has an invalid regex '(('") != std::string::npos);
@@ -334,8 +335,8 @@ TEST_CASE("ConventionChecker: nested repetition is rejected while ordinary patte
           // a group repeated an exact number of times
           "(.*a){12}$", "(a+){2}",
           // alternatives that match one text in two ways, in any order or grouping
-          "(a|a)+$", "([a-z]|\\w)+$", "(_|[a-z_])+$", "(x(a|a))+", "(a|aa)+$", "(aa|a)+$", "(a|b|aa)+$",
-          "(a|ab|b)+$", "(b|ab|a)+$", "((a|ab)|b)+$", "(a{2}|aa)+$", "(a{2}|a)+$", "((i|o|io)_[a-z]+)+$",
+          "(a|a)+$", "([a-z]|\\w)+$", "(_|[a-z_])+$", "(x(a|a))+", "(a|aa)+$", "(aa|a)+$", "(a|b|aa)+$", "(a|ab|b)+$",
+          "(b|ab|a)+$", "((a|ab)|b)+$", "(a{2}|aa)+$", "(a{2}|a)+$", "((i|o|io)_[a-z]+)+$",
           // a separator with repeating parts on both sides of it
           "([a-z]+_[a-z]+)+$",
           // the same shapes with POSIX classes
@@ -348,11 +349,12 @@ TEST_CASE("ConventionChecker: nested repetition is rejected while ordinary patte
     // The docs' and fixtures' patterns, and repetitions with a separator.
     for (const std::string pattern :
          {"^clk(_[a-z0-9]+)*_i?$", "^rst(_[a-z0-9]+)*_n[i]?$", "^[A-Z][a-zA-Z0-9]*$", "_(t|e)$", "(a+b)+",
-          "([0-9][a-z]+)*", "(\\.[a-z]+)*$", "^(i|o|io)_[a-z][a-z0-9_]*$", "(ab)+", "(a|b)+",
-          "^[a-z]+(_[a-z0-9]+)*$", "(-[0-9]+)*", "(_[a-z]{2,4})*", "^clk_[a-z]+$",
+          "([0-9][a-z]+)*", "(\\.[a-z]+)*$", "^(i|o|io)_[a-z][a-z0-9_]*$", "(ab)+", "(a|b)+", "^[a-z]+(_[a-z0-9]+)*$",
+          "(-[0-9]+)*", "(_[a-z]{2,4})*", "^clk_[a-z]+$",
           // lazy quantifiers, and separators that start or end each repetition
-          "a+?", "a??", "a*?b", "(_a?)+", "^([A-Z][a-z0-9]*)+$", "^[a-z]+([A-Z][a-z0-9]*)*$", "^([a-z0-9]+_)*[a-z0-9]+$",
-          "^[a-z](_?[a-z0-9])*$", "((i|o)_[a-z]+)+$", "^([a-z]+_){2}[a-z]+$", "(_[[:alnum:]]+)*$", "[[:alpha:]]+",
+          "a+?", "a??", "a*?b", "(_a?)+", "^([A-Z][a-z0-9]*)+$", "^[a-z]+([A-Z][a-z0-9]*)*$",
+          "^([a-z0-9]+_)*[a-z0-9]+$", "^[a-z](_?[a-z0-9])*$", "((i|o)_[a-z]+)+$", "^([a-z]+_){2}[a-z]+$",
+          "(_[[:alnum:]]+)*$", "[[:alpha:]]+",
           // alternatives that match each text one way only
           "^[a-z]([a-z0-9]|_[a-z0-9])*$", "(a|bc)+", "(a|ab)+", "(ab|cd)+", "(x(a|aa))+", "(x(a|ab))+",
           "^(clk|clock)(_[a-z0-9]+)*$", "([a-z0-9]|_[a-z0-9]|-)*$", "(_([a-z]+|[0-9]+))*$",

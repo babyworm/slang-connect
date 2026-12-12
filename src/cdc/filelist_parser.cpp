@@ -30,28 +30,58 @@ struct Token {
 // slang options (see slang's Driver::addStandardArgs) whose value is the next
 // token. Knowing them keeps "--timescale 1ns/1ps" from turning its value into
 // a source path. Keep in sync with the slang version svlens builds against.
-const std::unordered_set<std::string_view> kValueOptions = {
-    "-U", "--undefine-macro", "--max-include-depth", "--translate-off-format",
-    "--map-keyword-version", "--cmd-ignore", "--cmd-rename", "--ignore-directive",
-    "--max-parse-depth", "--max-lexer-errors", "-j", "--threads",
-    "--max-hierarchy-depth", "--max-generate-steps", "--max-constexpr-depth",
-    "--max-constexpr-steps", "--constexpr-backtrace-limit", "--max-instance-array",
-    "--max-udp-coverage-notes", "--compat", "-T", "--timing", "--timescale", "--top",
-    "-G", "-L", "--defaultLibName", "-W", "--diag-column-unit", "--diag-hierarchy",
-    "--diag-json", "--error-limit", "--exclude-ext", "--Mall", "--all-deps",
-    "--Minclude", "--include-deps", "--Mmodule", "--module-deps",
-    "--max-case-analysis-steps", "--max-loop-analysis-steps"};
+const std::unordered_set<std::string_view> kValueOptions = {"-U",
+                                                            "--undefine-macro",
+                                                            "--max-include-depth",
+                                                            "--translate-off-format",
+                                                            "--map-keyword-version",
+                                                            "--cmd-ignore",
+                                                            "--cmd-rename",
+                                                            "--ignore-directive",
+                                                            "--max-parse-depth",
+                                                            "--max-lexer-errors",
+                                                            "-j",
+                                                            "--threads",
+                                                            "--max-hierarchy-depth",
+                                                            "--max-generate-steps",
+                                                            "--max-constexpr-depth",
+                                                            "--max-constexpr-steps",
+                                                            "--constexpr-backtrace-limit",
+                                                            "--max-instance-array",
+                                                            "--max-udp-coverage-notes",
+                                                            "--compat",
+                                                            "-T",
+                                                            "--timing",
+                                                            "--timescale",
+                                                            "--top",
+                                                            "-G",
+                                                            "-L",
+                                                            "--defaultLibName",
+                                                            "-W",
+                                                            "--diag-column-unit",
+                                                            "--diag-hierarchy",
+                                                            "--diag-json",
+                                                            "--error-limit",
+                                                            "--exclude-ext",
+                                                            "--Mall",
+                                                            "--all-deps",
+                                                            "--Minclude",
+                                                            "--include-deps",
+                                                            "--Mmodule",
+                                                            "--module-deps",
+                                                            "--max-case-analysis-steps",
+                                                            "--max-loop-analysis-steps"};
 
 // Pass-through options whose value is a (comma-separated) list of input paths;
 // relative entries resolve from the filelist's directory like every other path.
-const std::unordered_set<std::string_view> kPathValueOptions = {
-    "--isystem", "-C", "--libmap", "--suppress-warnings", "--suppress-macro-warnings"};
+const std::unordered_set<std::string_view> kPathValueOptions = {"--isystem", "-C", "--libmap", "--suppress-warnings",
+                                                                "--suppress-macro-warnings"};
 
 // Value options the filelist reader handles itself (and -f/-F, which svlens
 // expands before slang sees the arguments).
 const std::unordered_set<std::string_view> kHandledValueOptions = {
     "-I", "--include-directory", "-D", "--define-macro", "--std", "-y", "--libdir",
-    "-v", "--libfile", "-Y", "--libext", "-f", "-F"};
+    "-v", "--libfile",           "-Y", "--libext",       "-f",    "-F"};
 
 bool isSpace(char c) {
     return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v';
@@ -87,8 +117,7 @@ std::vector<std::string_view> splitList(std::string_view text, char sep) {
 }
 
 bool looksLikeGlob(std::string_view path) {
-    return path.find_first_of("*?") != std::string_view::npos ||
-           path.find("...") != std::string_view::npos;
+    return path.find_first_of("*?") != std::string_view::npos || path.find("...") != std::string_view::npos;
 }
 
 bool pathExists(const fs::path& p) {
@@ -159,8 +188,7 @@ size_t splitPathEnd(const std::vector<Token>& tokens, size_t i, const fs::path& 
 /// Matches token @p t against option @p name. Sets @p joined when the value is
 /// part of the token ("-Idir", "--std=x"); leaves it empty when the value is
 /// the next token.
-bool matchOption(std::string_view t, std::string_view name, bool allowJoinedShort,
-                 std::optional<std::string>& joined) {
+bool matchOption(std::string_view t, std::string_view name, bool allowJoinedShort, std::optional<std::string>& joined) {
     joined.reset();
     if (t == name)
         return true;
@@ -260,8 +288,7 @@ bool tokenize(std::string_view text, std::vector<Token>& tokens, std::string& er
             continue;
         }
 
-        if (c == '\\' && (next == '"' || next == '\\' || next == '$' ||
-                          (!inQuotes && (next == ' ' || next == '\t')))) {
+        if (c == '\\' && (next == '"' || next == '\\' || next == '$' || (!inQuotes && (next == ' ' || next == '\t')))) {
             begin(i);
             current += next;
             ++i;
@@ -336,8 +363,8 @@ public:
     /// "parent.f:line", @p token is the path as written there and
     /// @p containingDir is the parent filelist's directory.
     bool parseFile(const fs::path& path, const std::string& option, const std::string& shown,
-                   const std::string& referencedFrom, const std::string& token,
-                   const fs::path& containingDir, int depth) {
+                   const std::string& referencedFrom, const std::string& token, const fs::path& containingDir,
+                   int depth) {
         std::error_code ec;
         fs::path absPath;
         if (!path.empty()) {
@@ -351,14 +378,14 @@ public:
         auto openError = [&](std::string_view reason) {
             std::string message = commoncli::cannotOpenError(option, shown, reason);
             if (!referencedFrom.empty())
-                message += " (referenced from " + referencedFrom + ", resolved to '" +
-                           absPath.string() + "')";
+                message += " (referenced from " + referencedFrom + ", resolved to '" + absPath.string() + "')";
             result_.error = std::move(message);
             if (!referencedFrom.empty() && existsFromCwd(token, true)) {
-                result_.hints.push_back(
-                    "'" + token + "' exists relative to the current directory, but svlens resolves "
-                    "-f/-F paths inside a filelist from the directory of the filelist that "
-                    "contains them (" + displayPath(containingDir) + ")");
+                result_.hints.push_back("'" + token +
+                                        "' exists relative to the current directory, but svlens resolves "
+                                        "-f/-F paths inside a filelist from the directory of the filelist that "
+                                        "contains them (" +
+                                        displayPath(containingDir) + ")");
             }
             return false;
         };
@@ -419,14 +446,13 @@ public:
         // hint about the path rule (the first one in full, the rest counted).
         auto resolveHere = [&](std::string_view path, const std::string& location) {
             auto resolved = resolvePath(baseDir, path);
-            if (!looksLikeGlob(path) && !pathExists(resolved) && existsFromCwd(path, false) &&
-                cwdOnlyPaths++ == 0) {
-                result_.hints.push_back(
-                    "'" + std::string(path) + "' (" + location + ") was resolved to '" + resolved +
-                    "', which does not exist, but it does exist relative to the current "
-                    "directory. svlens resolves relative paths inside a filelist from the "
-                    "directory of that filelist (" + displayPath(baseDir) +
-                    "); write the path relative to it, or use an absolute or $VARIABLE path");
+            if (!looksLikeGlob(path) && !pathExists(resolved) && existsFromCwd(path, false) && cwdOnlyPaths++ == 0) {
+                result_.hints.push_back("'" + std::string(path) + "' (" + location + ") was resolved to '" + resolved +
+                                        "', which does not exist, but it does exist relative to the current "
+                                        "directory. svlens resolves relative paths inside a filelist from the "
+                                        "directory of that filelist (" +
+                                        displayPath(baseDir) +
+                                        "); write the path relative to it, or use an absolute or $VARIABLE path");
             }
             return resolved;
         };
@@ -492,8 +518,7 @@ public:
                     result_.lib_extensions.emplace_back(ext);
                 continue;
             }
-            if (matchOption(t, "-I", true, joined) ||
-                matchOption(t, "--include-directory", false, joined)) {
+            if (matchOption(t, "-I", true, joined) || matchOption(t, "--include-directory", false, joined)) {
                 auto value = valueOf(joined);
                 if (!value)
                     return false;
@@ -501,8 +526,7 @@ public:
                     result_.include_dirs.push_back(std::move(dir));
                 continue;
             }
-            if (matchOption(t, "-D", true, joined) ||
-                matchOption(t, "--define-macro", false, joined)) {
+            if (matchOption(t, "-D", true, joined) || matchOption(t, "--define-macro", false, joined)) {
                 auto value = valueOf(joined);
                 if (!value)
                     return false;
@@ -554,9 +578,8 @@ public:
             }
             if (t.starts_with("-") || t.starts_with("+")) {
                 const auto eq = t.find('=');
-                const std::string_view name = eq == std::string::npos
-                                                  ? std::string_view(t)
-                                                  : std::string_view(t).substr(0, eq);
+                const std::string_view name =
+                    eq == std::string::npos ? std::string_view(t) : std::string_view(t).substr(0, eq);
                 // slang would take the next token as the value of "<option>=",
                 // silently dropping a source file from the build.
                 if (const auto bare = FilelistParser::emptyValueOption(t); !bare.empty())
@@ -568,8 +591,7 @@ public:
                     continue;
                 }
                 result_.extra_args.push_back(t);
-                if (eq == std::string::npos &&
-                    (kValueOptions.contains(name) || kPathValueOptions.contains(name))) {
+                if (eq == std::string::npos && (kValueOptions.contains(name) || kPathValueOptions.contains(name))) {
                     joined.reset();
                     auto value = valueOf(joined);
                     if (!value)
@@ -589,12 +611,10 @@ public:
                 ++lineEnd;
             const auto first = tokens.begin() + static_cast<std::ptrdiff_t>(i);
             const auto last = tokens.begin() + static_cast<std::ptrdiff_t>(lineEnd);
-            const bool plainLine =
-                !tokens[i].glue && lineEnd - i > 1 &&
-                std::all_of(first, last, [](const Token& token) { return isPlainPath(token.text); });
+            const bool plainLine = !tokens[i].glue && lineEnd - i > 1 &&
+                                   std::all_of(first, last, [](const Token& token) { return isPlainPath(token.text); });
             if (plainLine && !std::all_of(first, last, [&](const Token& token) {
-                    return looksLikeGlob(token.text) ||
-                           pathExists(resolvePath(baseDir, token.text));
+                    return looksLikeGlob(token.text) || pathExists(resolvePath(baseDir, token.text));
                 })) {
                 std::string whole = t;
                 for (size_t k = i + 1; k < lineEnd; ++k)
@@ -654,8 +674,7 @@ FilelistResult FilelistParser::parse(const fs::path& filelist_path, std::string_
 }
 
 bool FilelistParser::takesValue(std::string_view name) {
-    return kValueOptions.contains(name) || kPathValueOptions.contains(name) ||
-           kHandledValueOptions.contains(name);
+    return kValueOptions.contains(name) || kPathValueOptions.contains(name) || kHandledValueOptions.contains(name);
 }
 
 std::string_view FilelistParser::emptyValueOption(std::string_view token) {
@@ -665,8 +684,7 @@ std::string_view FilelistParser::emptyValueOption(std::string_view token) {
     return name.size() + 1 == token.size() && takesValue(name) ? name : std::string_view{};
 }
 
-FilelistResult FilelistParser::parseString(const std::string& content,
-                                            const fs::path& base_dir) {
+FilelistResult FilelistParser::parseString(const std::string& content, const fs::path& base_dir) {
     FilelistResult result;
     Parser parser(result);
     std::error_code ec;

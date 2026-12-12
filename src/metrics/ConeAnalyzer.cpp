@@ -174,9 +174,7 @@ ConeSummary ConeAnalyzer::analyzeCone(const ValueRef& root) {
         uint64_t seq;
         ValueRef sig;
     };
-    auto later = [](const Pending& a, const Pending& b) {
-        return a.dist != b.dist ? a.dist > b.dist : a.seq > b.seq;
-    };
+    auto later = [](const Pending& a, const Pending& b) { return a.dist != b.dist ? a.dist > b.dist : a.seq > b.seq; };
     std::priority_queue<Pending, std::vector<Pending>, decltype(later)> queue(later);
     uint64_t seq = 0;
     distance.emplace(coneKey(root), 0);
@@ -353,18 +351,16 @@ void annotateUnsupportedRoots(TransformGraph& graph) {
 
     // Events are reached through the nodes and references linked to them.
     const auto linked = [](const ValueRef& v) { return v.unsupported_event >= 0; };
-    const bool anyLinked =
-        std::any_of(graph.nodes.begin(), graph.nodes.end(),
-                    [&](const TransformNode& n) {
-                        return n.unsupported_event >= 0 || linked(n.output) ||
-                               std::any_of(n.inputs.begin(), n.inputs.end(), linked);
-                    }) ||
-        std::any_of(graph.roots.begin(), graph.roots.end(), linked);
+    const bool anyLinked = std::any_of(graph.nodes.begin(), graph.nodes.end(),
+                                       [&](const TransformNode& n) {
+                                           return n.unsupported_event >= 0 || linked(n.output) ||
+                                                  std::any_of(n.inputs.begin(), n.inputs.end(), linked);
+                                       }) ||
+                           std::any_of(graph.roots.begin(), graph.roots.end(), linked);
     if (anyLinked) {
         ConeAnalyzer analyzer(graph, std::numeric_limits<int>::max());
         for (const auto& root : graph.roots) {
-            const std::string id =
-                std::string(root.kind == ValueRef::Port ? "output:" : "ff_d:") + root.base_name;
+            const std::string id = std::string(root.kind == ValueRef::Port ? "output:" : "ff_d:") + root.base_name;
             for (uint32_t e : analyzer.analyzeCone(root).unsupported_events)
                 graph.unsupported_events[e].roots.push_back(id);
         }

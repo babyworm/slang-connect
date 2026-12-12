@@ -48,8 +48,8 @@ WaiverFilter::WaiverFilter(const std::string& yamlPath, const std::set<std::stri
         rule.index = index;
         for (const auto& field : node) {
             const auto key = field.first.as<std::string>();
-            std::string* dst = key == "pattern" ? &rule.pattern
-                               : key == "type"  ? &rule.type
+            std::string* dst = key == "pattern"  ? &rule.pattern
+                               : key == "type"   ? &rule.type
                                : key == "reason" ? &rule.reason
                                : key == "source" ? &rule.source
                                : key == "id"     ? &rule.id

@@ -40,11 +40,16 @@ std::optional<double> ClockYamlParser::parseFrequencyMHz(const std::string& text
     const std::string unit = lowerCopy(value.substr(unitStart));
     const std::string number = trimmed(value.substr(0, unitStart));
     double scale = 0.0;
-    if (unit == "hz") scale = 1e-6;
-    else if (unit == "khz") scale = 1e-3;
-    else if (unit == "mhz") scale = 1.0;
-    else if (unit == "ghz") scale = 1e3;
-    else return std::nullopt;
+    if (unit == "hz")
+        scale = 1e-6;
+    else if (unit == "khz")
+        scale = 1e-3;
+    else if (unit == "mhz")
+        scale = 1.0;
+    else if (unit == "ghz")
+        scale = 1e3;
+    else
+        return std::nullopt;
     if (number.empty())
         return std::nullopt;
     try {
@@ -146,9 +151,12 @@ bool ClockYamlParser::parseYaml(const std::string& content) {
                             for (const auto& outField : output) {
                                 const std::string outKey = keyOf(outField);
                                 std::string* target = nullptr;
-                                if (outKey == "signal") target = &parsedOutput.signal;
-                                else if (outKey == "frequency") target = &parsedOutput.frequency;
-                                else if (outKey == "relationship") target = &parsedOutput.relationship;
+                                if (outKey == "signal")
+                                    target = &parsedOutput.signal;
+                                else if (outKey == "frequency")
+                                    target = &parsedOutput.frequency;
+                                else if (outKey == "relationship")
+                                    target = &parsedOutput.relationship;
                                 else {
                                     error_ = outWhere + ": unknown key '" + outKey +
                                              "' (expected signal, frequency, relationship)";

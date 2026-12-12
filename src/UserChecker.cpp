@@ -34,8 +34,7 @@ std::vector<UserRule> loadUserRules(const std::string& yamlPath) {
     if (!root["checkers"] || !root["checkers"].IsSequence())
         badUserRules(yamlPath, "'checkers' must be a list of checker entries");
 
-    static const std::set<std::string> kEntryKeys = {"id",      "description", "target",
-                                                     "severity", "pattern",    "forbidden"};
+    static const std::set<std::string> kEntryKeys = {"id", "description", "target", "severity", "pattern", "forbidden"};
     std::vector<UserRule> rules;
     std::set<std::string> ids;
     size_t index = 0;

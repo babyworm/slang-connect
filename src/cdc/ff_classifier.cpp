@@ -446,45 +446,45 @@ static std::optional<bool> constantBit(const slang::ast::Expression& expr) {
 static std::optional<bool> valueWhileReset(const slang::ast::Expression& cond, const AsyncReset& reset) {
     using EK = slang::ast::ExpressionKind;
     switch (cond.kind) {
-        case EK::NamedValue:
-        case EK::HierarchicalValue:
-        case EK::MemberAccess:
-            if (cond.type && cond.type->getBitWidth() == 1 && eventSignalPath(cond) == reset.path)
-                return reset.asserted_level;
+    case EK::NamedValue:
+    case EK::HierarchicalValue:
+    case EK::MemberAccess:
+        if (cond.type && cond.type->getBitWidth() == 1 && eventSignalPath(cond) == reset.path)
+            return reset.asserted_level;
+        return std::nullopt;
+    case EK::Conversion: {
+        // Zero extension keeps a 1-bit value; sign extension does not.
+        const auto& operand = cond.as<slang::ast::ConversionExpression>().operand();
+        if (!operand.type || operand.type->isSigned())
             return std::nullopt;
-        case EK::Conversion: {
-            // Zero extension keeps a 1-bit value; sign extension does not.
-            const auto& operand = cond.as<slang::ast::ConversionExpression>().operand();
-            if (!operand.type || operand.type->isSigned())
-                return std::nullopt;
-            return valueWhileReset(operand, reset);
-        }
-        case EK::UnaryOp: {
-            const auto& unary = cond.as<slang::ast::UnaryExpression>();
-            const bool inverts = unary.op == slang::ast::UnaryOperator::LogicalNot ||
-                                 (unary.op == slang::ast::UnaryOperator::BitwiseNot && cond.type &&
-                                  cond.type->getBitWidth() == 1);
-            const auto value = inverts ? valueWhileReset(unary.operand(), reset) : std::nullopt;
-            return value ? std::optional<bool>(!*value) : std::nullopt;
-        }
-        case EK::BinaryOp: {
-            using BO = slang::ast::BinaryOperator;
-            const auto& binary = cond.as<slang::ast::BinaryExpression>();
-            const bool equal = binary.op == BO::Equality || binary.op == BO::CaseEquality;
-            if (!equal && binary.op != BO::Inequality && binary.op != BO::CaseInequality)
-                return std::nullopt;
-            auto value = valueWhileReset(binary.left(), reset);
-            auto constant = constantBit(binary.right());
-            if (!value || !constant) {
-                value = valueWhileReset(binary.right(), reset);
-                constant = constantBit(binary.left());
-            }
-            if (!value || !constant)
-                return std::nullopt;
-            return (*value == *constant) == equal;
-        }
-        default:
+        return valueWhileReset(operand, reset);
+    }
+    case EK::UnaryOp: {
+        const auto& unary = cond.as<slang::ast::UnaryExpression>();
+        const bool inverts =
+            unary.op == slang::ast::UnaryOperator::LogicalNot ||
+            (unary.op == slang::ast::UnaryOperator::BitwiseNot && cond.type && cond.type->getBitWidth() == 1);
+        const auto value = inverts ? valueWhileReset(unary.operand(), reset) : std::nullopt;
+        return value ? std::optional<bool>(!*value) : std::nullopt;
+    }
+    case EK::BinaryOp: {
+        using BO = slang::ast::BinaryOperator;
+        const auto& binary = cond.as<slang::ast::BinaryExpression>();
+        const bool equal = binary.op == BO::Equality || binary.op == BO::CaseEquality;
+        if (!equal && binary.op != BO::Inequality && binary.op != BO::CaseInequality)
             return std::nullopt;
+        auto value = valueWhileReset(binary.left(), reset);
+        auto constant = constantBit(binary.right());
+        if (!value || !constant) {
+            value = valueWhileReset(binary.right(), reset);
+            constant = constantBit(binary.left());
+        }
+        if (!value || !constant)
+            return std::nullopt;
+        return (*value == *constant) == equal;
+    }
+    default:
+        return std::nullopt;
     }
 }
 
@@ -531,24 +531,24 @@ static void writeAnyBit(PassBits& state) {
 static std::string testedSignal(const slang::ast::Expression& cond) {
     using EK = slang::ast::ExpressionKind;
     switch (cond.kind) {
-        case EK::NamedValue:
-        case EK::HierarchicalValue:
-        case EK::MemberAccess:
-            return cond.type && cond.type->getBitWidth() == 1 ? eventSignalPath(cond) : std::string{};
-        case EK::Conversion:
-            return testedSignal(cond.as<slang::ast::ConversionExpression>().operand());
-        case EK::UnaryOp:
-            return testedSignal(cond.as<slang::ast::UnaryExpression>().operand());
-        case EK::BinaryOp: {
-            const auto& binary = cond.as<slang::ast::BinaryExpression>();
-            if (constantBit(binary.right()))
-                return testedSignal(binary.left());
-            if (constantBit(binary.left()))
-                return testedSignal(binary.right());
-            return {};
-        }
-        default:
-            return {};
+    case EK::NamedValue:
+    case EK::HierarchicalValue:
+    case EK::MemberAccess:
+        return cond.type && cond.type->getBitWidth() == 1 ? eventSignalPath(cond) : std::string{};
+    case EK::Conversion:
+        return testedSignal(cond.as<slang::ast::ConversionExpression>().operand());
+    case EK::UnaryOp:
+        return testedSignal(cond.as<slang::ast::UnaryExpression>().operand());
+    case EK::BinaryOp: {
+        const auto& binary = cond.as<slang::ast::BinaryExpression>();
+        if (constantBit(binary.right()))
+            return testedSignal(binary.left());
+        if (constantBit(binary.left()))
+            return testedSignal(binary.right());
+        return {};
+    }
+    default:
+        return {};
     }
 }
 
@@ -589,29 +589,29 @@ private:
     void addRoot(const slang::ast::Expression& lhs) {
         using EK = slang::ast::ExpressionKind;
         switch (lhs.kind) {
-            case EK::NamedValue:
-            case EK::HierarchicalValue:
-                roots.push_back(lhs.as<slang::ast::ValueExpressionBase>().symbol.getHierarchicalPath());
-                break;
-            case EK::ElementSelect:
-                addRoot(lhs.as<slang::ast::ElementSelectExpression>().value());
-                break;
-            case EK::RangeSelect:
-                addRoot(lhs.as<slang::ast::RangeSelectExpression>().value());
-                break;
-            case EK::MemberAccess:
-                addRoot(lhs.as<slang::ast::MemberAccessExpression>().value());
-                break;
-            case EK::Conversion:
-                addRoot(lhs.as<slang::ast::ConversionExpression>().operand());
-                break;
-            case EK::Concatenation:
-                for (const auto* operand : lhs.as<slang::ast::ConcatenationExpression>().operands())
-                    if (operand)
-                        addRoot(*operand);
-                break;
-            default:
-                break;
+        case EK::NamedValue:
+        case EK::HierarchicalValue:
+            roots.push_back(lhs.as<slang::ast::ValueExpressionBase>().symbol.getHierarchicalPath());
+            break;
+        case EK::ElementSelect:
+            addRoot(lhs.as<slang::ast::ElementSelectExpression>().value());
+            break;
+        case EK::RangeSelect:
+            addRoot(lhs.as<slang::ast::RangeSelectExpression>().value());
+            break;
+        case EK::MemberAccess:
+            addRoot(lhs.as<slang::ast::MemberAccessExpression>().value());
+            break;
+        case EK::Conversion:
+            addRoot(lhs.as<slang::ast::ConversionExpression>().operand());
+            break;
+        case EK::Concatenation:
+            for (const auto* operand : lhs.as<slang::ast::ConcatenationExpression>().operands())
+                if (operand)
+                    addRoot(*operand);
+            break;
+        default:
+            break;
         }
     }
 };
@@ -707,7 +707,7 @@ private:
         std::unordered_set<std::string_view> written;
         bool any = false;
 
-        template<typename T>
+        template <typename T>
             requires std::is_same_v<T, slang::ast::ForLoopStatement> ||
                      std::is_same_v<T, slang::ast::ForeachLoopStatement> ||
                      std::is_same_v<T, slang::ast::WhileLoopStatement> ||
@@ -818,43 +818,43 @@ private:
         if (!writes_.mayChange(stmt, root_))
             return true;
         switch (stmt.kind) {
-            case SK::Empty:
-                return true;
-            case SK::ExpressionStatement: {
-                const auto& expr = stmt.as<slang::ast::ExpressionStatement>().expr;
-                if (expr.kind != slang::ast::ExpressionKind::Assignment)
-                    return opaque(stmt);
-                assign(expr.as<slang::ast::AssignmentExpression>(), passes);
-                return true;
-            }
-            case SK::Timed:
-                return walk(stmt.as<slang::ast::TimedStatement>().stmt, passes);
-            case SK::Block: {
-                const auto& block = stmt.as<slang::ast::BlockStatement>();
-                if (block.blockKind != slang::ast::StatementBlockKind::Sequential)
-                    return opaque(stmt);
-                return walk(block.body, passes);
-            }
-            case SK::List:
-                for (const auto* child : writes_.changing(stmt, root_))
-                    if (!walk(*child, passes))
-                        return false;
-                return true;
-            case SK::Conditional:
-                return conditional(stmt.as<slang::ast::ConditionalStatement>(), passes);
-            case SK::Case:
-                return caseStatement(stmt.as<slang::ast::CaseStatement>(), passes);
-            case SK::ForLoop:
-                return forLoop(stmt.as<slang::ast::ForLoopStatement>(), passes);
-            case SK::ForeachLoop:
-                return foreachLoop(stmt.as<slang::ast::ForeachLoopStatement>(), passes);
-            case SK::Break:
-            case SK::Continue:
-            case SK::Return:
-            case SK::Disable:
-                return false;
-            default:
+        case SK::Empty:
+            return true;
+        case SK::ExpressionStatement: {
+            const auto& expr = stmt.as<slang::ast::ExpressionStatement>().expr;
+            if (expr.kind != slang::ast::ExpressionKind::Assignment)
                 return opaque(stmt);
+            assign(expr.as<slang::ast::AssignmentExpression>(), passes);
+            return true;
+        }
+        case SK::Timed:
+            return walk(stmt.as<slang::ast::TimedStatement>().stmt, passes);
+        case SK::Block: {
+            const auto& block = stmt.as<slang::ast::BlockStatement>();
+            if (block.blockKind != slang::ast::StatementBlockKind::Sequential)
+                return opaque(stmt);
+            return walk(block.body, passes);
+        }
+        case SK::List:
+            for (const auto* child : writes_.changing(stmt, root_))
+                if (!walk(*child, passes))
+                    return false;
+            return true;
+        case SK::Conditional:
+            return conditional(stmt.as<slang::ast::ConditionalStatement>(), passes);
+        case SK::Case:
+            return caseStatement(stmt.as<slang::ast::CaseStatement>(), passes);
+        case SK::ForLoop:
+            return forLoop(stmt.as<slang::ast::ForLoopStatement>(), passes);
+        case SK::ForeachLoop:
+            return foreachLoop(stmt.as<slang::ast::ForeachLoopStatement>(), passes);
+        case SK::Break:
+        case SK::Continue:
+        case SK::Return:
+        case SK::Disable:
+            return false;
+        default:
+            return opaque(stmt);
         }
     }
 
@@ -917,36 +917,35 @@ private:
     BitIntervals memberBits(const slang::ast::Expression& target) {
         using EK = slang::ast::ExpressionKind;
         switch (target.kind) {
-            case EK::NamedValue:
-                if (!target.type || !target.type->isIntegral())
-                    return {};
-                return {{0, static_cast<int64_t>(target.type->getBitWidth())}};
-            case EK::MemberAccess: {
-                const auto& access = target.as<slang::ast::MemberAccessExpression>();
-                const auto outer = memberBits(access.value());
-                if (outer.size() != 1 || access.member.kind != slang::ast::SymbolKind::Field || !access.value().type ||
-                    !access.value().type->isIntegral() || !target.type || !target.type->isIntegral())
-                    return {};
-                const auto low =
-                    outer[0].first + static_cast<int64_t>(access.member.as<slang::ast::FieldSymbol>().bitOffset);
-                return {{low, low + static_cast<int64_t>(target.type->getBitWidth())}};
-            }
-            case EK::ElementSelect:
-            case EK::RangeSelect: {
-                // constantBitSpan places the select in the member it selects from.
-                const slang::ast::Expression* member = &target;
-                while (member->kind == EK::ElementSelect || member->kind == EK::RangeSelect)
-                    member = member->kind == EK::ElementSelect
-                                 ? &member->as<slang::ast::ElementSelectExpression>().value()
-                                 : &member->as<slang::ast::RangeSelectExpression>().value();
-                const auto outer = memberBits(*member);
-                const auto span = constantBitSpan(target, &eval_);
-                if (outer.size() != 1 || !span)
-                    return {};
-                return {{outer[0].first + span->lsb, outer[0].first + span->lsb + span->width}};
-            }
-            default:
+        case EK::NamedValue:
+            if (!target.type || !target.type->isIntegral())
                 return {};
+            return {{0, static_cast<int64_t>(target.type->getBitWidth())}};
+        case EK::MemberAccess: {
+            const auto& access = target.as<slang::ast::MemberAccessExpression>();
+            const auto outer = memberBits(access.value());
+            if (outer.size() != 1 || access.member.kind != slang::ast::SymbolKind::Field || !access.value().type ||
+                !access.value().type->isIntegral() || !target.type || !target.type->isIntegral())
+                return {};
+            const auto low =
+                outer[0].first + static_cast<int64_t>(access.member.as<slang::ast::FieldSymbol>().bitOffset);
+            return {{low, low + static_cast<int64_t>(target.type->getBitWidth())}};
+        }
+        case EK::ElementSelect:
+        case EK::RangeSelect: {
+            // constantBitSpan places the select in the member it selects from.
+            const slang::ast::Expression* member = &target;
+            while (member->kind == EK::ElementSelect || member->kind == EK::RangeSelect)
+                member = member->kind == EK::ElementSelect ? &member->as<slang::ast::ElementSelectExpression>().value()
+                                                           : &member->as<slang::ast::RangeSelectExpression>().value();
+            const auto outer = memberBits(*member);
+            const auto span = constantBitSpan(target, &eval_);
+            if (outer.size() != 1 || !span)
+                return {};
+            return {{outer[0].first + span->lsb, outer[0].first + span->lsb + span->width}};
+        }
+        default:
+            return {};
         }
     }
 
@@ -1165,8 +1164,7 @@ private:
             const auto [var, range] = dims[depth];
             const int64_t step = range.left <= range.right ? 1 : -1;
             for (int64_t index = range.left;; index += step) {
-                *eval_.findLocal(var) =
-                    slang::ConstantValue(slang::SVInt(32, static_cast<uint64_t>(index), true));
+                *eval_.findLocal(var) = slang::ConstantValue(slang::SVInt(32, static_cast<uint64_t>(index), true));
                 if (!iterate(depth + 1))
                     return false;
                 if (index == range.right)
@@ -1190,8 +1188,8 @@ private:
 
 // How one flop is written, from every pass through its always block.
 struct CaptureShape {
-    bool every_clock = false; // every bit written on every pass
-    bool plain = false;       // FFNode::plain_capture
+    bool every_clock = false;                              // every bit written on every pass
+    bool plain = false;                                    // FFNode::plain_capture
     std::vector<std::vector<SignalLevel>> copy_conditions; // FFNode::copy_conditions; empty unless plain
 };
 
@@ -1327,19 +1325,19 @@ private:
     bool writes(const slang::ast::Expression& lhs) const {
         using EK = slang::ast::ExpressionKind;
         switch (lhs.kind) {
-            case EK::NamedValue:
-                return isRegister(lhs);
-            case EK::ElementSelect:
-                return writes(lhs.as<slang::ast::ElementSelectExpression>().value());
-            case EK::RangeSelect:
-                return writes(lhs.as<slang::ast::RangeSelectExpression>().value());
-            case EK::Concatenation: {
-                const auto operands = lhs.as<slang::ast::ConcatenationExpression>().operands();
-                return std::any_of(operands.begin(), operands.end(),
-                                   [&](const slang::ast::Expression* operand) { return operand && writes(*operand); });
-            }
-            default:
-                return false;
+        case EK::NamedValue:
+            return isRegister(lhs);
+        case EK::ElementSelect:
+            return writes(lhs.as<slang::ast::ElementSelectExpression>().value());
+        case EK::RangeSelect:
+            return writes(lhs.as<slang::ast::RangeSelectExpression>().value());
+        case EK::Concatenation: {
+            const auto operands = lhs.as<slang::ast::ConcatenationExpression>().operands();
+            return std::any_of(operands.begin(), operands.end(),
+                               [&](const slang::ast::Expression* operand) { return operand && writes(*operand); });
+        }
+        default:
+            return false;
         }
     }
     // A plain copy, or a constant slice of a plain value (`q[N-2:0]`).
@@ -1387,8 +1385,8 @@ static void classifyShift(FFNode& ff, const slang::ast::VariableSymbol& reg, con
         }
     }
     ff.self_shift = missing == 1;
-    const bool tailOnly = std::all_of(reads.other.bits.begin(), reads.other.bits.end(),
-                                      [&](int64_t element) { return element == tail; });
+    const bool tailOnly =
+        std::all_of(reads.other.bits.begin(), reads.other.bits.end(), [&](int64_t element) { return element == tail; });
     if (ff.self_shift && everyClock && !reads.other.whole && tailOnly)
         ff.shift_stages = static_cast<int>(range.width());
 }
@@ -2071,9 +2069,8 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     // Populate fanin_signals from all assignments to this variable
                     for (const auto* ai : var_infos) {
                         for (auto& rhs : ai->rhs_signals) {
-                            if (std::find(ff->fanin_signals.begin(),
-                                          ff->fanin_signals.end(),
-                                          rhs) == ff->fanin_signals.end()) {
+                            if (std::find(ff->fanin_signals.begin(), ff->fanin_signals.end(), rhs) ==
+                                ff->fanin_signals.end()) {
                                 ff->fanin_signals.push_back(rhs);
                             }
                         }
@@ -2107,10 +2104,10 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     // bit only ever set to a constant is a tie-off, not a
                     // stage): a plain copy (plain_capture), or a
                     // shift-register synchronizer with fanin {self, input}.
-                    const auto shape = inner_stmt ? captureShape(*inner_stmt, var_name, ff->width,
-                                                                 asyncReset ? &*asyncReset : nullptr, block, unstated,
-                                                                 statementWrites)
-                                                  : CaptureShape{};
+                    const auto shape =
+                        inner_stmt ? captureShape(*inner_stmt, var_name, ff->width, asyncReset ? &*asyncReset : nullptr,
+                                                  block, unstated, statementWrites)
+                                   : CaptureShape{};
                     ff->plain_capture = shape.plain;
                     ff->copy_conditions = shape.copy_conditions;
                     if (varSymbol && ff->width >= 2 && ff->fanin_signals.size() == 2 &&

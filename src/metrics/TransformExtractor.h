@@ -73,8 +73,8 @@ public:
 private:
     // The value a procedural block has computed so far for one target.
     struct ProcTarget {
-        ValueRef target;      // the assigned signal (with selector, if any)
-        ValueRef value;       // where its current value lives
+        ValueRef target; // the assigned signal (with selector, if any)
+        ValueRef value;  // where its current value lives
         uint32_t width = 0;
         std::string loc;
         bool blocking = true; // '=' (visible to later reads) vs '<='
@@ -83,7 +83,7 @@ private:
     using ProcState = std::map<std::string, ProcTarget>;
 
     struct ProcContext {
-        bool sequential = false;  // always_ff: '<=' targets are registers
+        bool sequential = false; // always_ff: '<=' targets are registers
         ProcState state;
         // Signals whose value from before the block is read (hier paths).
         std::set<std::string> externalReads;
@@ -92,8 +92,8 @@ private:
     void visitScope(const slang::ast::Scope& scope, const std::string& instPath);
     void visitInstance(const slang::ast::InstanceSymbol& inst, const std::string& parentPath,
                        const std::string& childPath);
-    void visitInstanceArray(const slang::ast::InstanceArraySymbol& array,
-                            const std::string& parentPath, const std::string& arrayPath);
+    void visitInstanceArray(const slang::ast::InstanceArraySymbol& array, const std::string& parentPath,
+                            const std::string& arrayPath);
     // Records the path of every instance body below `scope` (instancePaths_).
     void mapInstances(const slang::ast::Scope& scope, const std::string& instPath);
     // The path of the instance whose body declares `sym`, as visitScope
@@ -111,34 +111,29 @@ private:
 
     void processContinuousAssign(const slang::ast::Expression& lhs, const slang::ast::Expression& rhs,
                                  const std::string& instPath);
-    void processProceduralBlock(const slang::ast::ProceduralBlockSymbol& block,
-                                const std::string& instPath);
+    void processProceduralBlock(const slang::ast::ProceduralBlockSymbol& block, const std::string& instPath);
 
     // Procedural execution. Returns the signals whose value from before the
     // block is read (ProcContext::externalReads).
-    std::set<std::string> runProcedure(const slang::ast::Statement& body,
-                                       const std::string& instPath, bool sequential);
+    std::set<std::string> runProcedure(const slang::ast::Statement& body, const std::string& instPath, bool sequential);
     // Marks every node emitted since `firstNode` approximate, linked to `event`.
     void markApproximateSince(size_t firstNode, uint32_t event);
     void execStatement(const slang::ast::Statement& stmt, const std::string& instPath);
-    void execAssignment(const slang::ast::AssignmentExpression& assign,
-                        const std::string& instPath);
-    void execConditional(const slang::ast::ConditionalStatement& stmt,
-                         const std::string& instPath);
+    void execAssignment(const slang::ast::AssignmentExpression& assign, const std::string& instPath);
+    void execConditional(const slang::ast::ConditionalStatement& stmt, const std::string& instPath);
     void execCase(const slang::ast::CaseStatement& stmt, const std::string& instPath);
     void execForLoop(const slang::ast::ForLoopStatement& loop, const std::string& instPath);
-    void execUnsupported(const slang::ast::Statement& stmt, const std::string& instPath,
-                         const std::string& kind, const std::string& detail);
+    void execUnsupported(const slang::ast::Statement& stmt, const std::string& instPath, const std::string& kind,
+                         const std::string& detail);
     // A task (or function) called as a statement: the signals it writes
     // (see collectCallWrites) get an unknown value of their old value, the
     // input arguments and what its body reads (callReads). A call that
     // writes nothing records no event.
-    void execSubroutineCall(const slang::ast::CallExpression& call,
-                            const slang::ast::Statement& stmt, const std::string& instPath);
+    void execSubroutineCall(const slang::ast::CallExpression& call, const slang::ast::Statement& stmt,
+                            const std::string& instPath);
 
     // Why a call of `sub` cannot be inlined, or empty when it can.
-    std::string inlineBlocker(const slang::ast::CallExpression& call,
-                              const slang::ast::SubroutineSymbol& sub,
+    std::string inlineBlocker(const slang::ast::CallExpression& call, const slang::ast::SubroutineSymbol& sub,
                               const std::string& instPath) const;
     // Why `sub`'s body cannot be run with the caller's instance path: it is
     // declared in another instance (an interface, say) or is a class
@@ -148,13 +143,12 @@ private:
     // The value of an inlined function call; nullopt (with `why` and the
     // event `kind`: function_call, or inline_budget once kInlineRunBudget is
     // used up) when the function is not inlined, before anything is emitted.
-    std::optional<ValueRef> inlineFunction(const slang::ast::CallExpression& call,
-                                           const std::string& instPath, std::string& why,
-                                           std::string& kind);
+    std::optional<ValueRef> inlineFunction(const slang::ast::CallExpression& call, const std::string& instPath,
+                                           std::string& why, std::string& kind);
     void assignOperand(const slang::ast::Expression& lhs, ValueRef value, const std::string& instPath,
                        const std::string& loc, bool blocking);
-    void assignTarget(const ValueRef& target, const ValueRef& value, uint32_t width,
-                      const std::string& loc, bool blocking);
+    void assignTarget(const ValueRef& target, const ValueRef& value, uint32_t width, const std::string& loc,
+                      bool blocking);
     // The value `entry`'s target keeps on a path that does not assign it,
     // `branch` being the state that path leaves.
     ValueRef holdValue(const ProcTarget& entry, const ProcState& branch, const std::string& loc);
@@ -162,13 +156,11 @@ private:
     // entry for exactly that target: the whole value, the part values that
     // may share bits with it, or a part_merge of both; nullopt when some of
     // those bits are assigned nowhere in `state`.
-    std::optional<ValueRef> assignedValue(const ProcState& state, const ProcTarget& entry,
-                                          const std::string& loc);
+    std::optional<ValueRef> assignedValue(const ProcState& state, const ProcTarget& entry, const std::string& loc);
     // Sets proc_->state to the merge of `arms`: per target, a mux selected
     // by `select` over the value each arm leaves (in order), or that value
     // when every arm leaves the same one.
-    void mergeBranches(const ValueRef& select, const ProcState& before,
-                       const std::vector<const ProcState*>& arms,
+    void mergeBranches(const ValueRef& select, const ProcState& before, const std::vector<const ProcState*>& arms,
                        const std::string& muxDetail, const std::string& loc);
     void commitProcedure(const ProcContext& ctx);
     void resolveBlockingRegisters();
@@ -178,7 +170,11 @@ private:
     // Assignment targets inside a statement (whole signals), for constructs
     // that are not executed. `writer` names the subroutine whose body
     // assigns the target (collectSubroutineWrites), empty otherwise.
-    struct TargetInfo { ValueRef ref; uint32_t width = 0; std::string writer; };
+    struct TargetInfo {
+        ValueRef ref;
+        uint32_t width = 0;
+        std::string writer;
+    };
     void collectTargets(const slang::ast::Statement& stmt, const std::string& instPath,
                         std::vector<TargetInfo>& out) const;
     void collectLhsTargets(const slang::ast::Expression& lhs, const std::string& instPath,
@@ -195,11 +191,10 @@ private:
     // every call site asks again.
     const std::vector<TargetInfo>& subroutineWrites(const slang::ast::SubroutineSymbol& sub,
                                                     const std::string& instPath) const;
-    void collectSubroutineWrites(const slang::ast::SubroutineSymbol& sub,
-                                 const std::string& instPath, std::vector<TargetInfo>& out,
+    void collectSubroutineWrites(const slang::ast::SubroutineSymbol& sub, const std::string& instPath,
+                                 std::vector<TargetInfo>& out,
                                  std::vector<const slang::ast::SubroutineSymbol*>& seen) const;
-    mutable std::map<std::pair<const slang::ast::SubroutineSymbol*, std::string>,
-                     std::vector<TargetInfo>>
+    mutable std::map<std::pair<const slang::ast::SubroutineSymbol*, std::string>, std::vector<TargetInfo>>
         subroutineWrites_;
     // A signal a subroutine body reads: the whole signal, the constant part
     // read ("" for all of it) and an expression that reads the whole signal
@@ -215,8 +210,7 @@ private:
     // interface function reads the interface instance's signals. None for a
     // class method or a DPI import. Cached per subroutine.
     const std::vector<SubroutineRead>& subroutineReads(const slang::ast::SubroutineSymbol& sub);
-    void collectSubroutineReads(const slang::ast::SubroutineSymbol& sub,
-                                std::vector<SubroutineRead>& out,
+    void collectSubroutineReads(const slang::ast::SubroutineSymbol& sub, std::vector<SubroutineRead>& out,
                                 std::vector<const slang::ast::SubroutineSymbol*>& seen);
     std::map<const slang::ast::SubroutineSymbol*, std::vector<SubroutineRead>> subroutineReads_;
     // The current values of what a call of `sub` that is not inlined reads
@@ -226,20 +220,18 @@ private:
     // Gives each target an unknown value of what it held before and
     // `inputs`, linked to `event`; outside a procedural block, an unknown
     // driver of the target.
-    void writeUnknown(const std::vector<TargetInfo>& targets, uint32_t event,
-                      const std::string& loc, const std::vector<ValueRef>& inputs);
+    void writeUnknown(const std::vector<TargetInfo>& targets, uint32_t event, const std::string& loc,
+                      const std::vector<ValueRef>& inputs);
 
     // Inout ports connected to a concatenation are linked per slice; a net
     // joined that way remembers its slices so a submodule inout it is passed
     // to whole is linked per slice as well. Returns false when the
     // connection is not of that kind.
     bool linkInoutBySlices(const slang::ast::Expression& actual, const ValueRef& inner,
-                           const slang::ast::Type& innerType, const std::string& parentPath,
-                           const std::string& loc);
+                           const slang::ast::Type& innerType, const std::string& parentPath, const std::string& loc);
     // The signal (and constant selector) a port actual names, when it is a
     // plain name or a select of one.
-    std::optional<ValueRef> simpleNamedRef(const slang::ast::Expression& expr,
-                                           const std::string& instPath);
+    std::optional<ValueRef> simpleNamedRef(const slang::ast::Expression& expr, const std::string& instPath);
 
     // Expressions
     ValueRef decomposeExpr(const slang::ast::Expression& expr, const std::string& instPath);
@@ -248,8 +240,7 @@ private:
     // member through a port, a path into another instance) is fed by the
     // signal it names, so its cone goes on there; with `partSel`, a
     // constant select of it, by that part only, as for a named signal.
-    ValueRef unsupportedExpression(const slang::ast::Expression& expr,
-                                   const std::string& partSel = {});
+    ValueRef unsupportedExpression(const slang::ast::Expression& expr, const std::string& partSel = {});
     ValueRef makeNamedRef(const slang::ast::Expression& expr, const std::string& instPath);
     std::string symbolPath(const slang::ast::Symbol& sym, const std::string& instPath) const;
     std::string unnamedBlockSegment(const slang::ast::Symbol& block) const;
@@ -263,8 +254,7 @@ private:
     // With `partSel`, only that part is about to be selected: part writes
     // that cannot overlap it are left out. Part writes that cover the whole
     // signal (or all of `partSel`) hide its value from before the block.
-    ValueRef readSignal(const ValueRef& ref, const slang::ast::Expression& read,
-                        const std::string& partSel = {});
+    ValueRef readSignal(const ValueRef& ref, const slang::ast::Expression& read, const std::string& partSel = {});
     // The value from before the block of a signal read by `read`: the
     // signal itself (an external read), or, for a variable of the function
     // being inlined, an unknown value (InlineFrame::staleValues).
@@ -279,8 +269,7 @@ private:
     // Graph bookkeeping
     uint32_t emit(TransformNode node);
     ValueRef emitTemp(TransformNode node);
-    uint32_t recordUnsupported(const std::string& kind, const std::string& detail,
-                               const std::string& loc);
+    uint32_t recordUnsupported(const std::string& kind, const std::string& detail, const std::string& loc);
     ValueRef unknownValue(uint32_t eventIndex, uint32_t width, const std::string& loc,
                           std::vector<ValueRef> inputs = {});
 
@@ -293,18 +282,18 @@ private:
     uint32_t tempCounter_ = 0;
     int maxForUnroll_ = 1024;
 
-    ProcContext* proc_ = nullptr;                     // active procedural block
-    slang::ast::EvalContext* loopEval_ = nullptr;     // values of active loop variables
+    ProcContext* proc_ = nullptr;                         // active procedural block
+    slang::ast::EvalContext* loopEval_ = nullptr;         // values of active loop variables
     const slang::ast::Expression* compoundLhs_ = nullptr; // LHS of 'x op= y' being built
-    const slang::ast::Scope* evalScope_ = nullptr;    // scope for constant evaluation
-    int32_t currentEvent_ = -1;                       // nodes emitted now are approximate
+    const slang::ast::Scope* evalScope_ = nullptr;        // scope for constant evaluation
+    int32_t currentEvent_ = -1;                           // nodes emitted now are approximate
     std::set<const slang::ast::Symbol*> pendingLoopVars_;
     // The function call being inlined (innermost).
     struct InlineFrame {
         const ValueRef* ret = nullptr; // where 'return' stores its value
         std::string localPrefix;       // "<function path>.": its own variables
         std::string name;
-        std::string loc;               // of the call
+        std::string loc; // of the call
         // A variable of its own read before it is written, or kept on a
         // branch that does not assign it, holds a value from an earlier
         // call (or none): an unknown value, one node per variable part

@@ -10,12 +10,12 @@ namespace sv_cdccheck {
 /// Result of parsing a Verilog/EDA filelist (.f file)
 struct FilelistResult {
     std::vector<std::string> source_files;
-    std::vector<std::string> include_dirs;    // from +incdir+, -I, --include-directory
-    std::vector<std::string> defines;         // from +define+, -D, --define-macro
-    std::vector<std::string> library_dirs;    // from -y, --libdir
-    std::vector<std::string> library_files;   // from -v, --libfile
-    std::vector<std::string> lib_extensions;  // from +libext+, -Y, --libext
-    std::string language_version;             // from --std (the last one wins)
+    std::vector<std::string> include_dirs;   // from +incdir+, -I, --include-directory
+    std::vector<std::string> defines;        // from +define+, -D, --define-macro
+    std::vector<std::string> library_dirs;   // from -y, --libdir
+    std::vector<std::string> library_files;  // from -v, --libfile
+    std::vector<std::string> lib_extensions; // from +libext+, -Y, --libext
+    std::string language_version;            // from --std (the last one wins)
     /// Any other option token (and its value, when slang expects one), in
     /// filelist order. These are forwarded to slang unchanged, so slang reports
     /// options it does not know.

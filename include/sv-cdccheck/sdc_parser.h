@@ -12,7 +12,7 @@ namespace sv_cdccheck {
 
 /// Parsed SDC clock definition: create_clock
 struct SdcClockDef {
-    std::string name;            // -name, or the source object when -name is omitted
+    std::string name; // -name, or the source object when -name is omitted
     std::optional<double> period;
     std::string target;          // extracted from [get_ports sys_clk]
     std::string target_kind;     // "ports", "pins", "nets", or "" for a virtual clock
@@ -28,8 +28,8 @@ struct SdcGeneratedClockDef {
     int multiply_by = 1;
     bool invert = false;
     // Fields below follow the positional ones so brace initialization stays stable.
-    std::string target_kind;     // "ports", "pins", "nets", or ""
-    size_t line = 0;             // 1-based line of the command in the SDC file
+    std::string target_kind; // "ports", "pins", "nets", or ""
+    size_t line = 0;         // 1-based line of the command in the SDC file
 };
 
 /// Parsed SDC clock group: set_clock_groups
@@ -63,8 +63,8 @@ struct SdcDiagnostic {
 
 /// Complete SDC constraints relevant to CDC analysis
 struct SdcConstraints {
-    std::string error;                    // non-empty when the file could not be read
-    std::vector<SdcDiagnostic> warnings;  // malformed supported commands, unsupported commands
+    std::string error;                   // non-empty when the file could not be read
+    std::vector<SdcDiagnostic> warnings; // malformed supported commands, unsupported commands
     std::vector<SdcClockDef> clocks;
     std::vector<SdcGeneratedClockDef> generated_clocks;
     std::vector<SdcClockGroup> clock_groups;
@@ -96,8 +96,7 @@ private:
     /// Tokenize a single SDC command line
     static std::vector<std::string> tokenize(const std::string& line);
 
-    static SdcClockDef parseCreateClock(const std::vector<std::string>& tokens,
-                                        std::vector<std::string>& problems);
+    static SdcClockDef parseCreateClock(const std::vector<std::string>& tokens, std::vector<std::string>& problems);
     static SdcGeneratedClockDef parseGeneratedClock(const std::vector<std::string>& tokens,
                                                     std::vector<std::string>& problems);
     static std::optional<SdcClockGroup> parseClockGroups(const std::vector<std::string>& tokens);
