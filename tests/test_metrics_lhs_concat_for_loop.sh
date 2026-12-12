@@ -21,31 +21,31 @@ FIXTURE="tests/sv/metrics/lhs_concat_for_loop.sv"
 python3 - <<PY
 import json, sys
 r = json.load(open("$OUTDIR/r/metrics_report.json"))
-roots = r.get("roots", [])
-unsupported = r.get("summary", {}).get("unsupported_events", 0)
+roots = {rt["root_id"]: rt for rt in r.get("roots", [])}
+unsupported = r["summary"]["unsupported_count"]
 
 # Codified expectations:
 #   - 3 roots (data_out, hi, lo)
-#   - 12 raw transform nodes total
-#   - depth >= 3 on the for-loop root
+#   - data_out: the loop is unrolled into 4 lanes of
+#     {data_in slice, mask_in bit select, {..} wrapper, replicate, xor,
+#     data_out slice assign} = 24 nodes; only the xor is logic, so depth 1.
+#     The four lanes collapse into 4 groups (data_in slice, replicate, xor,
+#     assign); the 1-bit selects and wrappers stay ungrouped (8) -> 12.
+#   - hi / lo: not + concat + slice assign = 3 nodes each, depth 1.
 #   - no unsupported events
-assert len(roots) == 3, f"FAIL: expected 3 roots, got {len(roots)}"
-# Per-root raw_node_count sums double-counts shared fanin nodes (the
+assert sorted(roots) == ["data_out", "hi", "lo"], f"FAIL: roots {sorted(roots)}"
+got = {k: (v["raw_node_count"], v["logic_depth_est"], v["normalized_transform_count"])
+       for k, v in roots.items()}
+want = {"data_out": (24, 1, 12), "hi": (3, 1, 3), "lo": (3, 1, 3)}
+assert got == want, f"FAIL: (raw, depth, normalized) {got}, expected {want}"
+# Per-root raw_node_count sums double-count shared fanin nodes (the
 # {mask_in, ~mask_in} concat RHS is shared by the hi and lo cones),
 # whereas the global "transform nodes extracted" counter de-duplicates.
-# We assert on the per-root sum because the report is the canonical
-# artifact downstream tooling reads.
-# Round 35 US-35G: dropped from 14 to 12 after eliminating the
-# per-concat-element redundant Slice node (TransformExtractor now
-# emits one Alias-with-slice-detail per LHS concat element instead
-# of Slice + Alias).
-total_raw = sum(rt.get("raw_node_count", 0) for rt in roots)
-assert total_raw == 12, f"FAIL: expected 12 total raw nodes, got {total_raw}"
+total_raw = sum(rt["raw_node_count"] for rt in roots.values())
+assert total_raw == 30, f"FAIL: expected 30 total raw nodes, got {total_raw}"
+assert not any(rt["approximate"] for rt in roots.values()), roots
 
-depths = [rt.get("logic_depth_est", 0) for rt in roots]
-assert max(depths) >= 3, f"FAIL: expected max depth >= 3, got {depths}"
-
-assert unsupported == 0, f"FAIL: unsupported_events={unsupported}, expected 0"
+assert unsupported == 0, f"FAIL: unsupported_count={unsupported}, expected 0"
 
 print("PASS: lhs_concat_for_loop metrics within Phase B baseline")
 PY

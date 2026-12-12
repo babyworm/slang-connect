@@ -75,6 +75,26 @@ reference_crossings:
     category: VIOLATION
     evidence: pwrmgr_slow_fsm.sv:69-85,224; pwrmgr.sv:189,217,295; pwrmgr_cdc.sv:201-230; top_earlgrey.sv:1747-1751
     description: "Bundled-data path gated by a synchronized cause toggle; path and roots checked, stability not proven"
+  - source: top_earlgrey.u_lc_ctrl.transition_token_q
+    dest: top_earlgrey.u_flash_ctrl.u_lfsr.lfsr_q
+    source_root_domain: clk_io_i
+    dest_root_domain: clk_main_i
+    evidence: lc_ctrl.sv:397; top_earlgrey.sv:1666,2084; flash_ctrl.sv:272-276
+    description: "RMA seed path through lc_flash_rma_seed_o/rma_seed_i; exact FF path and roots checked, capture safety not proven"
+  - source: top_earlgrey.u_rv_core_ibex.u_core.u_ibex_core.load_store_unit_i.ls_fsm_cs
+    dest: top_earlgrey.u_rv_core_ibex.u_core.core_busy_q
+    source_root_domain: clk_main_i
+    dest_root_domain: clk_main_i
+    category: INFO
+    evidence: ibex_load_store_unit.sv:462,496; ibex_core.sv:381,733; ibex_top.sv:164,180-184,217,298
+    description: "LSU busy feeds the parent clock-enable register through a low-latched clock branch"
+  - source: top_earlgrey.u_spi_host0.u_cmd_cdc.command_q
+    dest: top_earlgrey.u_spi_host0.u_spi_core.u_fsm.csid_q
+    source_root_domain: clk_io_i
+    dest_root_domain: clk_io_i
+    category: VIOLATION
+    evidence: top_earlgrey.sv:1292-1293; spi_host_command_cdc.sv:57,75-82; spi_host.sv:285,438-442; spi_host_fsm.sv:113,144
+    description: "IO/4 to IO crosses a divider despite matching root labels. Bundled-data stability is unverified."
 
 sva_references:
   - source: top_earlgrey.u_usbdev.usbdev_avfifo.fifo_wptr_gray_q
@@ -181,6 +201,75 @@ reset_unresolved_references:
 # selected lanes are verified against top_earlgrey.sv and edn_pkg.sv:20-24.
 # Lane 2 goes to the top AST output and is not a child-port connection here.
 known_connections:
+  # Constant part-selects of packed fields must keep their aggregate lane.
+  - source: top_earlgrey.u_kmac.u_msgfifo.fifo_depth_o[3:0]
+    dest: top_earlgrey.u_kmac.u_reg.u_status_fifo_depth.d[4:0]
+    kind: direct
+    exclusive: true
+    source_bits: {low: 0, high: 3}
+    dest_bits: {low: 0, high: 3}
+    evidence: kmac.sv:307-309,811; kmac_reg_top.sv:913-921
+  - source: top_earlgrey.u_otbn.u_reg.u_start_addr.q[31:0]
+    dest: top_earlgrey.u_otbn.u_otbn_core.start_addr_i[11:0]
+    kind: direct
+    exclusive: true
+    source_bits: {low: 0, high: 11}
+    dest_bits: {low: 0, high: 11}
+    evidence: otbn.sv:507,721-729
+  - source: top_earlgrey.u_pattgen.u_reg.u_data_ch0_0.q[31:0]
+    dest: top_earlgrey.u_pattgen.u_pattgen_core.chan0.ctrl_i[113:0]
+    kind: direct
+    exclusive: true
+    source_bits: {low: 0, high: 31}
+    dest_bits: {low: 16, high: 47}
+    evidence: pattgen_core.sv:31-35,47-50
+  - source: top_earlgrey.u_spi_device.u_reg.u_rxf_addr_base.q[15:0]
+    dest: top_earlgrey.u_spi_device.u_fwmode.sram_rxf_bindex_i[9:0]
+    kind: direct
+    exclusive: true
+    source_bits: {low: 2, high: 11}
+    dest_bits: {low: 0, high: 9}
+    evidence: spi_device.sv:209-212,750; spi_fwmode.sv:54
+  # TL address adapters preserve possible data influence, not an
+  # unconditional direct wire.
+  - source: top_earlgrey.u_rom_ctrl.u_rom_top.tl_win_o[106:0]
+    dest: top_earlgrey.u_rom_ctrl.u_mux.bus_addr_i[11:0]
+    kind: approximate
+    exclusive: true
+    source_bits: {low: 60, high: 71}
+    dest_bits: {low: 0, high: 11}
+    evidence: rom_ctrl.sv:90-100,113-150; tlul_adapter_sram.sv:190; tlul_pkg.sv:64-83
+  - source: top_earlgrey.u_usbdev.u_reg.tl_win_o[106:0]
+    dest: top_earlgrey.u_usbdev.u_memory_2p.a_addr_i[8:0]
+    kind: approximate
+    exclusive: true
+    source_bits: {low: 60, high: 68}
+    dest_bits: {low: 0, high: 8}
+    evidence: usbdev.sv:666-710,735; tlul_adapter_sram.sv:190; tlul_pkg.sv:64-83
+  # These CSID paths are four-state structural may-flow. With NumCS=1 the
+  # binary-valued output is constant zero, but an X/Z input can produce X.
+  - source: top_earlgrey.u_spi_host0.u_reg.u_csid.q[31:0]
+    dest: top_earlgrey.u_spi_host0.u_cmd_cdc.command_i[45:0]
+    kind: approximate
+    exclusive: true
+    source_bits: {low: 0, high: 0}
+    dest_bits: {low: 45, high: 45}
+    evidence: spi_host.sv:184,222,240; guarded_selector_semantics.sv four-state references
+  - source: top_earlgrey.u_spi_host1.u_reg.u_csid.q[31:0]
+    dest: top_earlgrey.u_spi_host1.u_cmd_cdc.command_i[45:0]
+    kind: approximate
+    exclusive: true
+    source_bits: {low: 0, high: 0}
+    dest_bits: {low: 45, high: 45}
+    evidence: spi_host.sv:184,222,240; guarded_selector_semantics.sv four-state references
+  # A binary literal promoted into a four-state ternary arm must not erase
+  # the other arm's request-to-ack path.
+  - source: top_earlgrey.u_aes.u_aes_core.u_aes_control.prng_data_req_o
+    dest: top_earlgrey.u_aes.u_aes_core.u_aes_control.prng_data_ack_i
+    kind: approximate
+    source_bits: {low: 0, high: 0}
+    dest_bits: {low: 0, high: 0}
+    evidence: aes_core.sv:184-185,588-589; aes_prng_clearing.sv:49
   # The same generated AES seed split is checked at the full-SoC hierarchy.
   - source: top_earlgrey.u_aes.u_aes_core.u_aes_cipher_core.gen_masks.u_aes_prng_masking.u_prim_packer_fifo.rdata_o[159:0]
     dest: top_earlgrey.u_aes.u_aes_core.u_aes_cipher_core.gen_masks.u_aes_prng_masking.gen_chunks[0].u_lfsr_chunk.seed_i[31:0]
@@ -285,6 +374,98 @@ known_connections:
     dest: top_earlgrey.u_aes.u_aes_core.u_aes_cipher_core.u_aes_cipher_control.u_crypt_regs.d_i[2:0]
     kind: approximate
     evidence: aes_cipher_control.sv:161,190,543-546,575-597
+  - source: top_earlgrey.u_i2c1.i2c_core.u_i2c_fmtfifo.rvalid_o
+    dest: top_earlgrey.u_i2c1.i2c_core.u_i2c_fsm.fmt_byte_i[7:0]
+    kind: approximate
+    exclusive: true
+    evidence: i2c_core.sv:285,311,420; FIFO valid controls the byte mux but does not supply its data bits
+  - source: top_earlgrey.u_edn1.u_reg.u_reg_if.wdata_o[31:0]
+    dest: top_earlgrey.u_edn1.u_reg.u_intr_state_edn_fatal_err.wd
+    kind: direct
+    exclusive: true
+    source_bits: {low: 1, high: 1}
+    dest_bits: {low: 0, high: 0}
+    evidence: edn_reg_top.sv:85-95,199-205,869
+  - source: top_earlgrey.u_xbar_main.u_sm1_42.tl_d_o[106:0]
+    dest: top_earlgrey.u_kmac.u_reg.u_chk.tl_i[106:0]
+    kind: direct
+    exclusive: true
+    source_bits: {low: 0, high: 106}
+    dest_bits: {low: 0, high: 106}
+    evidence: xbar_main.sv:518-519,995-1000; top_earlgrey.sv:2175-2192,2666-2668; kmac.sv:954-960; kmac_reg_top.sv:55-56
+  - source: top_earlgrey.u_rom_ctrl.u_rom.scr_rdata_o[39:0]
+    dest: top_earlgrey.u_rom_ctrl.u_reg_regs.hw2reg[531:0]
+    kind: direct
+    source_bits: {low: 23, high: 23}
+    dest_bits: {low: 90, high: 90}
+    evidence: rom_ctrl.sv:157-160,180,191-200,238-256; rom_ctrl_mux.sv:61; rom_ctrl_fsm.sv:226; rom_ctrl_reg_pkg.sv:44-66
+  - source: top_earlgrey.u_keymgr.kmac_data_o[73:0]
+    dest: top_earlgrey.u_kmac.u_msgfifo.fifo_data_i[63:0]
+    kind: approximate
+    exclusive: true
+    source_bits: {low: 9, high: 72}
+    dest_bits: {low: 0, high: 63}
+    evidence: kmac_pkg.sv:185-192; kmac_app.sv:443-453; kmac.sv:798-800; top_earlgrey.sv:2187,2232-2233
+  - source: top_earlgrey.u_keymgr.kmac_data_o[73:0]
+    dest: top_earlgrey.u_kmac.u_msgfifo.fifo_valid_i
+    kind: approximate
+    exclusive: true
+    source_bits: {low: 73, high: 73}
+    dest_bits: {low: 0, high: 0}
+    evidence: kmac_pkg.sv:185-192; kmac_app.sv:443-453; kmac.sv:798-800; top_earlgrey.sv:2187,2232-2233
+  - source: top_earlgrey.u_alert_handler.u_class.class_trig_o[3:0]
+    dest: top_earlgrey.u_alert_handler.gen_classes[0].u_accu.class_trig_i
+    kind: direct
+    exclusive: true
+    source_bits: {low: 0, high: 0}
+    dest_bits: {low: 0, high: 0}
+    evidence: alert_handler.sv:164,180; alert_handler_class.sv:20,45
+  - source: top_earlgrey.u_flash_eflash.u_flash.gen_prim_flash_banks[0].u_prim_flash_bank.gen_info_types[1].u_info_mem_meta.rdata_o[11:0]
+    dest: top_earlgrey.u_flash_eflash.gen_flash_cores[0].u_core.prim_flash_rsp_i[77:0]
+    kind: approximate
+    exclusive: true
+    source_bits: {low: 0, high: 11}
+    dest_bits: {low: 64, high: 75}
+    evidence: prim_generic_flash_bank.sv:203-206,403-445; prim_generic_flash.sv:89-91; flash_phy.sv:231,273
+  - source: top_earlgrey.u_usbdev.usbdev_impl.u_usb_fs_nb_pe.out_ep_setup_o[11:0]
+    dest: top_earlgrey.u_usbdev.usbdev_rxfifo.wdata_i[16:0]
+    kind: approximate
+    source_bits: {low: 11, high: 11}
+    dest_bits: {low: 12, high: 12}
+    evidence: usb_fs_nb_out_pe.sv:168-173; usb_fs_nb_pe.sv:186; usbdev_usbif.sv:188,194-199; usbdev.sv:221-227,494-527
+  - source: top_earlgrey.u_keymgr.u_ctrl.stage_sel_o[1:0]
+    dest: top_earlgrey.u_keymgr.u_kmac_if.id_data_i[255:0]
+    kind: approximate
+    exclusive: true
+    evidence: keymgr.sv:290-291,341-352,410-412; keymgr_kmac_if.sv:16
+  - source: top_earlgrey.u_rv_core_ibex.u_core.u_ibex_core.load_store_unit_i.addr_last_o[31:0]
+    dest: top_earlgrey.u_rv_core_ibex.u_core.gen_lockstep.gen_buffers[39].u_prim_buf.in_i
+    kind: direct
+    exclusive: true
+    source_bits: {low: 6, high: 6}
+    dest_bits: {low: 0, high: 0}
+    evidence: ibex_core.sv:724,842-845; ibex_pkg.sv:13-20; ibex_top.sv:524-617
+  - source: top_earlgrey.u_xbar_main.tl_rv_plic_o[106:0]
+    dest: top_earlgrey.u_rv_plic.u_reg.u_ie0_4_e_152.wd
+    kind: direct
+    exclusive: true
+    source_bits: {low: 46, high: 46}
+    dest_bits: {low: 0, high: 0}
+    evidence: tlul_pkg.sv:38-83; xbar_main.sv:509; top_earlgrey.sv:2099-2102,2691; top_earlgrey/ip/rv_plic/rtl/autogen/rv_plic_reg_top.sv:95,20152-20158,22902
+  - source: top_earlgrey.u_clkmgr_aon.u_clk_io_div4_peri_cg.clk_o
+    dest: top_earlgrey.u_adc_ctrl_aon.i_adc_ctrl_core.gen_filter_sync[7].i_cfg_chn0_max_v.sync_rptr.clk_i
+    kind: direct
+    exclusive: true
+    source_bits: {low: 0, high: 0}
+    dest_bits: {low: 0, high: 0}
+    evidence: top_earlgrey/ip/clkmgr/rtl/autogen/clkmgr.sv:428-432; top_earlgrey.sv:1866-1870; adc_ctrl_core.sv:245-323
+  - source: top_earlgrey.u_rstmgr_aon.u_0_sys.q_o
+    dest: top_earlgrey.u_rv_plic.u_reg.u_ip_0_p_30.rst_ni
+    kind: approximate
+    exclusive: true
+    source_bits: {low: 0, high: 0}
+    dest_bits: {low: 0, high: 0}
+    evidence: top_earlgrey/ip/rstmgr/rtl/autogen/rstmgr.sv:376-392; top_earlgrey.sv:2099-2112; top_earlgrey/ip/rv_plic/rtl/autogen/rv_plic_reg_top.sv:2708
 
 # The evaluator also requires both endpoints to occur individually in report
 # rows, so an absent pair cannot pass merely because a port was never seen.
@@ -305,10 +486,10 @@ forbidden_connections:
     dest: top_earlgrey.u_otp_ctrl.u_otp_rsp_fifo.rready_i
     evidence: otp_ctrl.sv:673,694-695
   - source: top_earlgrey.u_kmac.u_sha3.u_keccak.complete_o
-    dest: top_earlgrey.u_entropy_src.u_entropy_src_core.u_sha3.u_pad.process_i
-    evidence: kmac.sv:622-646, entropy_src_core.sv:1933-1960; the two sha3 instances have separate local controls
+    dest: top_earlgrey.u_entropy_src.u_entropy_src_core.u_sha3.u_pad.keccak_complete_i
+    evidence: sha3.sv:343-363,385-399; the two sha3 instances have separate local keccak_complete nets
   - source: top_earlgrey.u_entropy_src.u_entropy_src_core.u_sha3.u_keccak.complete_o
-    dest: top_earlgrey.u_kmac.u_sha3.u_pad.process_i
-    evidence: kmac.sv:622-646, entropy_src_core.sv:1933-1960; the two sha3 instances have separate local controls
+    dest: top_earlgrey.u_kmac.u_sha3.u_pad.keccak_complete_i
+    evidence: sha3.sv:343-363,385-399; the two sha3 instances have separate local keccak_complete nets
 
 known_clean: []

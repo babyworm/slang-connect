@@ -11,16 +11,20 @@ CLANG_FORMAT ?= clang-format
 # future contributors using .hpp / .cxx / .cc / .hxx remain covered.
 FORMAT_FILES := $(shell git ls-files src include tests fuzz 2>/dev/null | grep -E '\.(cpp|cxx|cc|h|hpp|hxx)$$')
 
-.PHONY: help build test test-sva-sim install clean debug format format-check bench
+.PHONY: help build release test test-sva-sim install install-release clean debug format format-check bench
 
 help:
 	@echo "svlens build targets:"
-	@echo "  make build         Release build"
-	@echo "  make debug         Debug build"
-	@echo "  make test          Run full test suite"
-	@echo "  make test-sva-sim  Optional Verilator SVA pass/fail simulation"
-	@echo "  make install       Install svlens"
-	@echo "  make clean         Remove build directory"
+	@echo "  make build         Build ./build with no CMAKE_BUILD_TYPE (unoptimized, asserts on;"
+	@echo "                     keeps the cached type, e.g. Debug after make debug)"
+	@echo "  make release       Optimized build (CMAKE_BUILD_TYPE=Release, NDEBUG) in ./build-release"
+	@echo "  make debug         Debug build in ./build"
+	@echo "  make test          Run full test suite against ./build"
+	@echo "  make test-sva-sim  Optional Verilator SVA pass/fail simulation; its assertion-id check"
+	@echo "                     runs without Verilator in make test (--labels-only, ctest cdc_sva_labels)"
+	@echo "  make install       Install the ./build binary and docs to PREFIX"
+	@echo "  make install-release  Install the optimized ./build-release binary and docs to PREFIX"
+	@echo "  make clean         Remove ./build and ./build-release"
 	@echo "  make format        Apply clang-format to all C++ sources"
 	@echo "  make format-check  Verify all C++ sources match .clang-format"
 	@echo ""
@@ -33,6 +37,12 @@ help:
 build:
 	cmake -B build -DCMAKE_PREFIX_PATH="$(CMAKE_PREFIX_PATH)" $(CCACHE_ARG) $(CMAKE_EXTRA_ARGS)
 	cmake --build build -j$(JOBS)
+
+# Optimized NDEBUG binary for real designs. Kept out of ./build so `make build`
+# stays assert-enabled for CI and benchmark runs.
+release:
+	cmake -B build-release -DCMAKE_PREFIX_PATH="$(CMAKE_PREFIX_PATH)" -DCMAKE_BUILD_TYPE=Release $(CCACHE_ARG) $(CMAKE_EXTRA_ARGS)
+	cmake --build build-release -j$(JOBS)
 
 debug:
 	cmake -B build -DCMAKE_PREFIX_PATH="$(CMAKE_PREFIX_PATH)" -DCMAKE_BUILD_TYPE=Debug $(CCACHE_ARG) $(CMAKE_EXTRA_ARGS)
@@ -47,8 +57,11 @@ test-sva-sim: build
 install: build
 	cmake --install build --prefix "$(PREFIX)"
 
+install-release: release
+	cmake --install build-release --prefix "$(PREFIX)"
+
 clean:
-	rm -rf build
+	rm -rf build build-release
 
 format:
 	@if [ -z "$(FORMAT_FILES)" ]; then \

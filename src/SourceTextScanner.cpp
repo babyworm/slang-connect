@@ -1,4 +1,5 @@
 #include "SourceTextScanner.h"
+#include "CommonCli.h"
 #include "StyleReachability.h"
 
 #include <slang/syntax/AllSyntax.h>
@@ -235,8 +236,10 @@ void SourceTextScanner::scan(const slang::ast::Compilation& compilation, const s
                 continue;
         }
 
-        // Resolve human-readable file path.
-        std::string filePath(sm.getRawFileName(bufId));
+        // The path as the reports write it (relative below the run
+        // directory, else absolute): it is the finding's `port` and the
+        // start of its detail, so it must not depend on how it was named.
+        std::string filePath = commoncli::reportPath(std::string(sm.getRawFileName(bufId)));
         if (filePath.empty())
             filePath = "<unknown>";
 

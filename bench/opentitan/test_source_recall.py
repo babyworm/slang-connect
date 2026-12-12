@@ -1,6 +1,7 @@
 import unittest
 
-from source_recall import compare_report, expected_simple_edges, simple_logic_width
+from source_recall import (compare_control_report, compare_report, expected_passthrough_edges,
+                           expected_simple_edges, expected_ternary_control_edges, simple_logic_width)
 
 
 def port(name, direction, symbol, type_name="logic", net_type=None):
@@ -11,6 +12,140 @@ def port(name, direction, symbol, type_name="logic", net_type=None):
 
 
 class SourceRecallTests(unittest.TestCase):
+    def test_ternary_control_oracle_requires_unique_direct_selector_and_output(self):
+        conditional = {"kind": "ConditionalOp", "type": "logic[7:0]",
+                       "conditions": [{"expr": {"kind": "NamedValue", "type": "logic", "symbol": "sel"}}],
+                       "left": {"kind": "NamedValue", "type": "logic[7:0]", "symbol": "a"},
+                       "right": {"kind": "NamedValue", "type": "logic[7:0]", "symbol": "b"}}
+        assignment = {"kind": "ContinuousAssign", "assignment": {
+            "kind": "Assignment",
+            "left": {"kind": "NamedValue", "type": "logic[7:0]", "symbol": "out"},
+            "right": conditional}}
+        members = [
+            {"kind": "Instance", "name": "u_selector", "connections": [port("sel_o", "Out", "sel")]},
+            {"kind": "Instance", "name": "u_data_a", "connections": [port("data_o", "Out", "a", "logic[7:0]")]},
+            {"kind": "Instance", "name": "u_data_b", "connections": [port("data_o", "Out", "b", "logic[7:0]")]},
+            {"kind": "Instance", "name": "u_sink", "connections": [port("data_i", "In", "out", "logic[7:0]")]},
+            assignment,
+        ]
+        scope = {"kind": "Instance", "body": {"kind": "InstanceBody", "members": members}}
+        pair = ("top.u_selector.sel_o", "top.u_sink.data_i[7:0]")
+        self.assertEqual(expected_ternary_control_edges(scope, "top"), [pair])
+        duplicate_selector = {"kind": "Instance", "name": "u_second_selector",
+                              "connections": [port("sel_o", "Out", "sel")]}
+        self.assertEqual(expected_ternary_control_edges(
+            {"kind": "Instance", "body": {"members": members + [duplicate_selector]}}, "top"), [])
+        generated_selector = {"kind": "GenerateBlock", "name": "gen_driver",
+                              "members": [duplicate_selector]}
+        self.assertEqual(expected_ternary_control_edges(
+            {"kind": "Instance", "body": {"members": members + [generated_selector]}}, "top"), [])
+        extra_write = {"kind": "ProceduralBlock", "body": {"kind": "Assignment",
+                       "left": {"kind": "NamedValue", "type": "logic[7:0]", "symbol": "out"}}}
+        self.assertEqual(expected_ternary_control_edges(
+            {"kind": "Instance", "body": {"members": members + [extra_write]}}, "top"), [])
+        generated_write = {"kind": "GenerateBlock", "name": "gen_write", "members": [extra_write]}
+        self.assertEqual(expected_ternary_control_edges(
+            {"kind": "Instance", "body": {"members": members + [generated_write]}}, "top"), [])
+        constant = {**conditional, "conditions": [{"expr": {"kind": "IntegerLiteral", "type": "logic",
+                                                           "value": "1'b1"}}]}
+        self.assertEqual(expected_ternary_control_edges(
+            {"kind": "Instance", "body": {"members": members[:-1] + [{
+                "kind": "ContinuousAssign", "assignment": {**assignment["assignment"], "right": constant}}]}},
+            "top"), [])
+        same_arms = {**conditional, "right": {**conditional["left"], "addr": 42}}
+        self.assertEqual(expected_ternary_control_edges(
+            {"kind": "Instance", "body": {"members": members[:-1] + [{
+                "kind": "ContinuousAssign", "assignment": {**assignment["assignment"], "right": same_arms}}]}},
+            "top"), [])
+        same_literals = {**conditional,
+                         "left": {"kind": "IntegerLiteral", "type": "logic[7:0]", "value": "8'h00", "addr": 1},
+                         "right": {"kind": "IntegerLiteral", "type": "logic[7:0]", "value": "8'h00", "addr": 2}}
+        self.assertEqual(expected_ternary_control_edges(
+            {"kind": "Instance", "body": {"members": members[:-1] + [{
+                "kind": "ContinuousAssign", "assignment": {**assignment["assignment"], "right": same_literals}}]}},
+            "top"), [])
+        narrow_arm = {**conditional, "right": {"kind": "NamedValue", "type": "logic[3:0]", "symbol": "b"}}
+        self.assertEqual(expected_ternary_control_edges(
+            {"kind": "Instance", "body": {"members": members[:-1] + [{
+                "kind": "ContinuousAssign", "assignment": {**assignment["assignment"], "right": narrow_arm}}]}},
+            "top"), [])
+
+    def test_control_report_requires_range_free_approximate_evidence(self):
+        pair = ("top.u_selector.sel_o", "top.u_sink.data_i[7:0]")
+        by_scope = {"top": [pair]}
+        direct = {"source": pair[0], "dest": pair[1], "kind": "direct"}
+        self.assertEqual(compare_control_report({"connections": [direct]}, by_scope)["not_coarse"], [pair])
+        ranged = {**direct, "kind": "approximate", "source_bits": {"low": 0, "high": 0},
+                  "dest_bits": {"low": 0, "high": 7}}
+        self.assertEqual(compare_control_report({"connections": [ranged]}, by_scope)["not_coarse"], [pair])
+        coarse = {**direct, "kind": "approximate"}
+        checked = compare_control_report({"connections": [coarse]}, by_scope)
+        self.assertEqual(checked["found_approximate"], 1)
+        self.assertEqual(checked["missing"], [])
+        self.assertEqual(checked["not_coarse"], [])
+
+    def test_direct_module_copy_oracle_excludes_clocked_and_extra_drivers(self):
+        def wrapper(name, source, dest, *, clocked=False, extra_write=False):
+            input_symbol = f"{name}.data_i"
+            output_symbol = f"{name}.data_o"
+            assignment = {"kind": "Assignment",
+                          "left": {"kind": "NamedValue", "type": "logic[7:0]", "symbol": output_symbol},
+                          "right": {"kind": "NamedValue", "type": "logic[7:0]", "symbol": input_symbol}}
+            members = [
+                {"kind": "Port", "name": "data_i", "type": "logic[7:0]", "direction": "In",
+                 "internalSymbol": input_symbol},
+                {"kind": "Port", "name": "data_o", "type": "logic[7:0]", "direction": "Out",
+                 "internalSymbol": output_symbol},
+                {"kind": "ProceduralBlock", "body": assignment} if clocked else
+                {"kind": "ContinuousAssign", "assignment": assignment},
+            ]
+            if extra_write:
+                members.append({"kind": "ProceduralBlock", "body": assignment})
+            return {"kind": "Instance", "name": name,
+                    "connections": [port("data_i", "In", source, "logic[7:0]"),
+                                    port("data_o", "Out", dest, "logic[7:0]")],
+                    "body": {"kind": "InstanceBody", "members": members}}
+
+        scope = {"kind": "Instance", "body": {"members": [
+            {"kind": "Instance", "name": "u_source",
+             "connections": [port("data_o", "Out", "first", "logic[7:0]")]},
+            wrapper("u_copy0", "first", "second"),
+            wrapper("u_copy1", "second", "third"),
+            {"kind": "Instance", "name": "u_sink",
+             "connections": [port("data_i", "In", "third", "logic[7:0]")]},
+        ]}}
+        self.assertEqual(expected_passthrough_edges(scope, "top"), [
+            ("top.u_copy0.data_o[7:0]", "top.u_sink.data_i[7:0]"),
+            ("top.u_source.data_o[7:0]", "top.u_copy1.data_i[7:0]"),
+            ("top.u_source.data_o[7:0]", "top.u_sink.data_i[7:0]"),
+        ])
+
+        for unsafe in (wrapper("u_copy1", "second", "third", clocked=True),
+                       wrapper("u_copy1", "second", "third", extra_write=True)):
+            altered = {"kind": "Instance", "body": {"members": [
+                *scope["body"]["members"][:2], unsafe, scope["body"]["members"][-1],
+            ]}}
+            self.assertEqual(expected_passthrough_edges(altered, "top"), [
+                ("top.u_source.data_o[7:0]", "top.u_copy1.data_i[7:0]"),
+            ])
+
+        canonical = wrapper("u_copy0", "first", "second")
+        canonical["body"]["addr"] = 123
+        reused = wrapper("u_copy1", "second", "third")
+        reused["body"] = "123 copy_body"
+        shared_body = {"kind": "Instance", "body": {"members": [
+            scope["body"]["members"][0], canonical, reused, scope["body"]["members"][-1],
+        ]}}
+        self.assertEqual(expected_passthrough_edges(shared_body, "top"),
+                         expected_passthrough_edges(scope, "top"))
+
+        second_driver = {"kind": "Instance", "name": "u_extra",
+                         "connections": [port("data_o", "Out", "third", "logic[3:0]", "logic[7:0]")]}
+        shared_body["body"]["members"].append(second_driver)
+        self.assertEqual(expected_passthrough_edges(shared_body, "top"), [
+            ("top.u_source.data_o[7:0]", "top.u_copy1.data_i[7:0]"),
+        ])
+
     def test_whole_vector_wires_use_report_width_spelling_and_reject_conversions(self):
         self.assertIsNone(simple_logic_width("logic[1:0][3:0]"))
         self.assertIsNone(simple_logic_width("logic[4096:0]"))

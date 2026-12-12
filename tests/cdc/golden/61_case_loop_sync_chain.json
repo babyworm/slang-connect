@@ -1,0 +1,1 @@
+{"expected_violations": 0, "expected_infos": 0, "expected_crossings": 1, "expected_sync_types": ["n_ff"], "expected_sync_stages": [4], "expected_sva_ids": ["cdc_CAUTION_1_4ff"], "expected_sva_text": ["// Checks stages 1-2 of this 4-stage chain: stage 3 cannot be stated as a plain transfer", "1'b1 |=> (case_loop_sync_chain.s2 == $past(case_loop_sync_chain.s1));"]}

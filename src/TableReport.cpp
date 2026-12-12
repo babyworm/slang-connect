@@ -33,7 +33,7 @@ const char* riskSymbol(RiskItem::Level level) {
 void TableReportGenerator::generate(const ReportData& data, std::ostream& out) const {
     int totalConnections = static_cast<int>(data.graph.connections.size());
 
-    out << fmt::format("=== sv-conncheck: {} ===\n\n", data.topModule);
+    out << fmt::format("=== svlens conn: {} ===\n\n", data.topModule);
 
     out << fmt::format("Connections: {}  Errors: {}  Warnings: {}  Info: {}  Waived: {}\n\n",
         totalConnections,
@@ -52,11 +52,8 @@ void TableReportGenerator::generate(const ReportData& data, std::ostream& out) c
         out << std::string(100, '-') << "\n";
 
         for (const auto& issue : data.active) {
-            out << fmt::format("{:<8} {:<18} {:<40} {}\n",
-                Issue::severityToString(issue.severity),
-                Issue::typeToString(issue.type),
-                issue.port.fullPath(),
-                issue.detail);
+            out << fmt::format("{:<8} {:<18} {:<40} {}\n", Issue::severityToString(issue.severity),
+                               Issue::typeToString(issue.type), issue.subject(), issue.detail);
         }
     }
 
@@ -102,11 +99,8 @@ void TableReportGenerator::generate(const ReportData& data, std::ostream& out) c
         out << "\n=== Risk Assessment ===\n";
 
         for (const auto& risk : analysis.risks) {
-            out << fmt::format("  {} {:<8s} {}: {}\n",
-                               riskSymbol(risk.level),
-                               RiskItem::levelToString(risk.level),
-                               risk.issue.port.fullPath(),
-                               risk.reason);
+            out << fmt::format("  {} {:<8s} {}: {}\n", riskSymbol(risk.level), RiskItem::levelToString(risk.level),
+                               risk.issue.subject(), risk.reason);
         }
     }
 
@@ -118,9 +112,9 @@ void TableReportGenerator::generate(const ReportData& data, std::ostream& out) c
         for (size_t i = 0; i < std::min(maxShow, analysis.coupling.size()); ++i) {
             const auto& edge = analysis.coupling[i];
             std::string label = (i == 0) ? "  (highest)" : "";
-            out << fmt::format("  {} \xe2\x86\x94 {}    {} signals{}\n",
-                               edge.srcModule, edge.dstModule,
-                               edge.connectionCount, label);
+            // Edges are directed (source -> dest), so a two-way pair is two lines.
+            out << fmt::format("  {} \xe2\x86\x92 {}    {} signal{}{}\n", edge.srcModule, edge.dstModule,
+                               edge.connectionCount, edge.connectionCount == 1 ? "" : "s", label);
         }
         if (analysis.coupling.size() > maxShow) {
             out << fmt::format("  ... and {} more pairs\n",

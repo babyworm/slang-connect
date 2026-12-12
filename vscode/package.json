@@ -25,7 +25,7 @@
       "properties": {
         "svlens.binary": {
           "type": "string", "default": "svlens",
-          "description": "Path to the svlens executable or a command on PATH."
+          "description": "The svlens executable: an absolute path, a path relative to the workspace folder (any value containing a path separator), or a command name looked up on PATH."
         },
         "svlens.top": {
           "type": "string", "default": "",
@@ -33,7 +33,19 @@
         },
         "svlens.filelist": {
           "type": "string", "default": "",
-          "description": "Filelist path relative to the workspace. When empty, analyzes the active file."
+          "description": "Filelist path relative to the workspace folder, passed as -F. Paths inside the filelist resolve relative to the filelist's own directory. When empty, only the active SystemVerilog/Verilog file is analyzed."
+        },
+        "svlens.extraArgs": {
+          "type": "array", "items": {"type": "string"}, "default": [],
+          "markdownDescription": "Extra svlens arguments for every run, one element per argument, e.g. `[\"-I\", \"rtl/include\", \"-D\", \"SYNTH\"]`. svlens runs in the workspace folder, so relative paths resolve there. `--top`, `--format`, and `-o` are set by the extension and are rejected here."
+        },
+        "svlens.connArgs": {
+          "type": "array", "items": {"type": "string"}, "default": [],
+          "markdownDescription": "Extra arguments for **svlens: Run Connectivity** only, e.g. `[\"--waiver\", \"conn_waivers.yaml\", \"--check-protocol\"]`."
+        },
+        "svlens.cdcArgs": {
+          "type": "array", "items": {"type": "string"}, "default": [],
+          "markdownDescription": "Extra arguments for **svlens: Run CDC** only, e.g. `[\"--sdc\", \"syn/clocks.sdc\", \"--waiver\", \"cdc_waivers.yaml\"]`. Without the design's SDC, CDC results can differ from the CLI flow that uses it."
         }
       }
     }

@@ -1048,8 +1048,10 @@ TEST_CASE("CDC SyncVerifier: comb logic before sync still blocks TwoFF",
           "[cdc][sync][comb_guard]") {
     // Pillar 2: even with the relaxed name check, an edge with
     // `has_comb_logic == true` (e.g., AND/XOR between two FFs)
-    // must NOT graduate to TwoFF. The crossing should be a
-    // CAUTION (comb-before-sync), not an INFO 2-FF chain.
+    // must NOT graduate to TwoFF. q_b is no synchronizer at all, so the
+    // crossing stays an Ac_cdc01 VIOLATION whose recommendation also names
+    // the logic (Ac_cdc02); it used to be downgraded to a CAUTION, which
+    // svlens cdc does not count in its exit code without --strict.
     auto compiled = testutils::cdc::compileInlineSV(R"(
         module comb_block (input logic ca, cb, rstn, d, e);
             logic q_a, mid, q_b;
@@ -1066,10 +1068,22 @@ TEST_CASE("CDC SyncVerifier: comb logic before sync still blocks TwoFF",
     pipeline.run(*compiled.compilation);
 
     REQUIRE(!pipeline.crossings.empty());
-    bool anyTwoFF = false;
+    // No flop-chain label at all: a stage count past two would relabel a
+    // misread chain three_ff or n_ff, which a TwoFF-only check misses.
+    bool anyFlopChain = false;
     for (const auto& c : pipeline.crossings)
-        if (c.sync_type == SyncType::TwoFF) anyTwoFF = true;
-    CHECK_FALSE(anyTwoFF);
+        if (isFlopChainSync(c.sync_type))
+            anyFlopChain = true;
+    CHECK_FALSE(anyFlopChain);
+
+    REQUIRE(pipeline.crossings.size() == 1);
+    const auto& crossing = pipeline.crossings[0];
+    CHECK(crossing.category == ViolationCategory::Violation);
+    CHECK(crossing.severity == Severity::High);
+    CHECK(crossing.id == "VIOLATION-1");
+    CHECK(crossing.rule == "Ac_cdc01");
+    CHECK(crossing.recommendation.starts_with("[Ac_cdc01]"));
+    CHECK(crossing.recommendation.find("[Ac_cdc02, Ac_glitch01]") != std::string::npos);
 }
 
 TEST_CASE("CDC SyncVerifier: same-instance pulse sync graduates to PulseSync",
@@ -1188,15 +1202,14 @@ TEST_CASE("CDC SyncVerifier: param-only-reset FF must NOT pose as sync stage",
     // The fake_sync FF must NOT be classified as a sync stage of
     // a crossing from q_a (no FFEdge from q_a feeds fake_sync, so
     // there should be NO crossing reported here). At minimum no
-    // crossing must be classified as TwoFF/ThreeFF for q_a.
-    bool falseTwoFF = false;
+    // crossing must be classified as a flop chain (two_ff, three_ff or
+    // n_ff) for q_a.
+    bool falseFlopChain = false;
     for (const auto& c : pipeline.crossings) {
-        if (c.sync_type == SyncType::TwoFF ||
-            c.sync_type == SyncType::ThreeFF) {
-            falseTwoFF = true;
-        }
+        if (isFlopChainSync(c.sync_type))
+            falseFlopChain = true;
     }
-    CHECK_FALSE(falseTwoFF);
+    CHECK_FALSE(falseFlopChain);
 }
 
 TEST_CASE("CDC SyncVerifier: multi-hop delay tap pulse sync graduates to PulseSync",
@@ -1283,12 +1296,7 @@ TEST_CASE("CDC: hier-ref into generate-array (gen_blk[i].sub.q) is detected",
     // cb on the dest side after clock unification.
     bool found = false;
     for (const auto& c : pipeline.crossings) {
-        // svlens flattens labeled-genvar entries to "genblk<N>"
-        // (no underscore, no brackets) in the FFNode hier_path.
-        // The test accepts both forms in case slang's
-        // getExternalName() behavior changes in a future version.
-        bool src_is_gen = c.source_signal.find("genblk") != std::string::npos ||
-                          c.source_signal.find("gen_blk") != std::string::npos;
+        bool src_is_gen = c.source_signal.ends_with(".u_sub.gen_blk[1].q_inner");
         bool dst_is_q_dst = c.dest_signal.find(".q_dst") != std::string::npos;
         if (src_is_gen && dst_is_q_dst) found = true;
     }
@@ -1722,7 +1730,8 @@ TEST_CASE("CDC SyncVerifier: multi-fanin dest blocks TwoFF",
     REQUIRE(!pipeline.crossings.empty());
     bool foundQaTwoFF = false;
     for (const auto& c : pipeline.crossings) {
-        if (c.sync_type != SyncType::TwoFF) continue;
+        if (!isFlopChainSync(c.sync_type))
+            continue; // two_ff, three_ff or n_ff
         if (c.source_signal.find("q_a") != std::string::npos)
             foundQaTwoFF = true;
     }
@@ -1760,9 +1769,161 @@ TEST_CASE("CDC SyncVerifier: 1-bit XOR self-feedback is NOT a TwoFF chain",
     REQUIRE(!pipeline.crossings.empty());
     bool foundFalseTwoFF = false;
     for (const auto& c : pipeline.crossings) {
-        if (c.sync_type == SyncType::TwoFF &&
+        if (isFlopChainSync(c.sync_type) && // two_ff, three_ff or n_ff
             c.source_signal.find("q_a") != std::string::npos)
             foundFalseTwoFF = true;
     }
     CHECK_FALSE(foundFalseTwoFF);
+}
+
+TEST_CASE("CDC SyncVerifier: using a first stage as an address is not a second data stage", "[cdc][sync][structural]") {
+    for (const std::string statement : {"q <= data[s1];", "q <= bus[s1 +: 2];", "q[s1] <= data[0];"}) {
+        INFO(statement);
+        auto compiled = testutils::cdc::compileInlineSV(R"(
+            module address(input logic clk_a, clk_b, d, input logic [7:0] bus, output logic [1:0] q);
+                logic src, s1;
+                logic [1:0] data;
+                always_ff @(posedge clk_a) src <= d;
+                always_ff @(posedge clk_b) begin
+                    data <= bus[1:0];
+                    s1 <= src;
+        )" + statement + R"(
+                end
+            endmodule
+        )",
+                                                        "address");
+        REQUIRE(compiled);
+        FullPipeline pipeline;
+        pipeline.run(*compiled.compilation);
+        REQUIRE(pipeline.crossings.size() == 1);
+        const auto& crossing = pipeline.crossings.front();
+        CHECK(crossing.dest_signal == "address.s1");
+        CHECK(crossing.category == ViolationCategory::Violation);
+        CHECK(crossing.sync_type == SyncType::None);
+        CHECK_FALSE(crossing.sync_stages);
+    }
+}
+
+TEST_CASE("CDC SyncVerifier: XOR feedback is neither a shift nor a synchronized enable", "[cdc][sync][structural]") {
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module accumulator(input logic clk_a, clk_b, d, output logic [1:0] q);
+            logic src;
+            always_ff @(posedge clk_a) src <= d;
+            always_ff @(posedge clk_b) q <= q ^ {2{src}};
+        endmodule
+    )",
+                                                    "accumulator");
+    REQUIRE(compiled);
+    FullPipeline pipeline;
+    pipeline.run(*compiled.compilation);
+    REQUIRE(pipeline.crossings.size() == 1);
+    CHECK(pipeline.crossings[0].sync_type == SyncType::None);
+    CHECK(pipeline.crossings[0].category == ViolationCategory::Violation);
+}
+
+TEST_CASE("CDC SyncVerifier: a second input at capture does not prove a synchronized enable",
+          "[cdc][sync][structural]") {
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module merged(input logic clk_a, clk_b, din, mask, output logic q);
+            logic src, s1;
+            always_ff @(posedge clk_a) src <= din;
+            always_ff @(posedge clk_b) begin
+                s1 <= src ^ mask;
+                q <= s1;
+            end
+        endmodule
+    )",
+                                                    "merged");
+    REQUIRE(compiled);
+    FullPipeline pipeline;
+    pipeline.run(*compiled.compilation);
+    REQUIRE(pipeline.crossings.size() == 1);
+    CHECK(pipeline.crossings[0].sync_type == SyncType::None);
+    CHECK(pipeline.crossings[0].category == ViolationCategory::Violation);
+}
+
+TEST_CASE("CDC SyncVerifier: a copied register cannot synchronize its write enable or index",
+          "[cdc][sync][structural]") {
+    for (const std::string statement : {"if (src) s1 <= d;", "s1 <= bus[src];"}) {
+        INFO(statement);
+        auto compiled = testutils::cdc::compileInlineSV(R"(
+            module controlled(input logic clk_a, clk_b, d, input logic [1:0] bus, output logic q);
+                logic src, s1;
+                always_ff @(posedge clk_a) src <= d;
+                always_ff @(posedge clk_b) begin
+        )" + statement + R"(
+                    q <= s1;
+                end
+            endmodule
+        )",
+                                                        "controlled");
+        REQUIRE(compiled);
+        FullPipeline pipeline;
+        pipeline.run(*compiled.compilation);
+        REQUIRE(pipeline.crossings.size() == 1);
+        CHECK(pipeline.crossings[0].category == ViolationCategory::Violation);
+        CHECK(pipeline.crossings[0].sync_type == SyncType::None);
+    }
+}
+
+TEST_CASE("CDC SyncVerifier: handshake names cannot hide fanout or unrelated chains", "[cdc][sync][structural]") {
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module pairs(input logic clk_a, clk_b, a, b, c, output logic q, aux, seen, status);
+            logic frequency, packet, s1, rx1;
+            logic req, req1, req2, ack, ack1, ack2;
+            always_ff @(posedge clk_a) begin
+                frequency <= a;
+                rx1 <= packet;
+                seen <= rx1;
+                req <= b;
+                ack1 <= ack;
+                ack2 <= ack1;
+            end
+            always_ff @(posedge clk_b) begin
+                packet <= c;
+                s1 <= frequency;
+                q <= s1;
+                aux <= s1;
+                req1 <= req;
+                req2 <= req1;
+                ack <= req2;
+            end
+            assign status = ack2;
+        endmodule
+    )",
+                                                    "pairs");
+    REQUIRE(compiled);
+    FullPipeline pipeline;
+    pipeline.run(*compiled.compilation);
+    REQUIRE(pipeline.crossings.size() == 4);
+    for (const auto& crossing : pipeline.crossings) {
+        INFO(crossing.source_signal);
+        if (crossing.source_signal == "pairs.req" || crossing.source_signal == "pairs.ack") {
+            CHECK(crossing.sync_type == SyncType::Handshake);
+        } else {
+            CHECK(crossing.sync_type == SyncType::TwoFF);
+            if (crossing.source_signal == "pairs.frequency") {
+                CHECK(crossing.category == ViolationCategory::Caution);
+                CHECK(crossing.rule == "Ac_cdc05");
+            }
+        }
+    }
+}
+
+TEST_CASE("CDC SyncVerifier: a bus name does not establish a handshake", "[cdc][sync][structural]") {
+    for (const std::string name : {"packet", "frequency", "req_bus"}) {
+        INFO(name);
+        auto compiled = testutils::cdc::compileInlineSV(
+            "module bus_sync(input logic clk_a, clk_b, input logic [7:0] d, output logic [7:0] q);"
+            "logic [7:0] stage, " +
+                name + "; always_ff @(posedge clk_a) " + name +
+                " <= d; always_ff @(posedge clk_b) begin stage <= " + name + "; q <= stage; end endmodule",
+            "bus_sync");
+        REQUIRE(compiled);
+        FullPipeline pipeline;
+        pipeline.run(*compiled.compilation);
+        REQUIRE(pipeline.crossings.size() == 1);
+        CHECK(pipeline.crossings[0].category == ViolationCategory::Caution);
+        CHECK(pipeline.crossings[0].rule == "Ac_cdc04");
+    }
 }

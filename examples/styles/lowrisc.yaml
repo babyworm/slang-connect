@@ -2,22 +2,25 @@
 #
 # Reference: https://github.com/lowRISC/style-guides/blob/master/VerilogCodingStyle.md
 #
-# Coverage: this YAML drives ConventionChecker which currently
-# inspects PORT NAMES + INSTANCE NAMES from the slang ConnectionGraph.
-# Rules outside that surface (always_ff vs always, anonymous enums,
-# typedef names, parameter case, line length, etc.) require future
-# extensions. The "Coverage gaps" section at the bottom of this file
-# documents what is NOT yet enforced so you can read the full lowRISC
-# guide for human review of the unchecked areas.
+# Coverage: this YAML drives ConventionChecker, which checks port and
+# instance names, parameter / typedef names, always_ff register naming,
+# sized literals, RTL construct rules (legacy always, anonymous enums,
+# 2-state types, unnamed generate blocks, reset style, case qualifiers,
+# `.*` connections), and source-text / file-naming rules. Every key below is
+# optional; unknown keys and wrong value types are errors. The "Coverage
+# gaps" section at the bottom lists lowRISC rules that are NOT enforced,
+# for manual review.
 #
 # Usage:
 #   svlens conn rtl/*.sv --top your_top \
 #       --check-convention --convention examples/styles/lowrisc.yaml
 #
-# All rule violations are reported at Severity::INFO. The conn-mode
-# exit code is the active-issue count, capped at 255 -- so style-only
-# violations DO contribute. Use a waiver file or `2>/dev/null` if you
-# want a non-blocking lint pass.
+# All rule violations are reported at Severity::INFO. By default the
+# conn exit code counts every active issue (capped at 254; 255 means a
+# tool error), so style-only violations DO contribute. For a
+# non-blocking lint pass add `--fail-on warn` (or `--fail-on error`),
+# which keeps INFO findings in the reports but out of the exit code;
+# use a waiver file to suppress reviewed findings.
 
 # ─── Direction suffixes (lowRISC actual) ───────────────────────────
 # lowRISC uses _i / _o / _io SUFFIXES on module ports, NOT prefixes.
@@ -70,11 +73,31 @@ lowercase_port_names: true
 # ─── Pipeline _q / _d markers ──────────────────────────────────────
 # lowRISC uses `<name>_q` for registered output, `<name>_d` for the
 # combinational input feeding the FF. Pipeline stages add a digit:
-# `_q2`, `_q3`. These are recorded for future ConventionChecker
-# extensions; the current implementation does not yet inspect
-# internal nets or always_ff bodies.
+# `_q2`, `_q3`.
+# reg_output_suffix: "_q" flags every always_ff non-blocking target that
+#   does not end in `_q` / `_q<n>` (one finding per register).
+# comb_input_suffix: "_d" flags a `<base>_q` register with no `<base>_d`
+#   combinational driver.
+# Only "_q" / "_d" are supported; "" (or omitting the key) disables.
 reg_output_suffix: "_q"
 comb_input_suffix: "_d"
+
+# ─── Sized literals ────────────────────────────────────────────────
+# lowRISC: integer literals carry an explicit width (`8'd2`, not `2`);
+# bare 0 and 1 and unsized `'0` / `'1` are allowed.
+require_sized_literals: true
+
+# ─── RTL construct rules ───────────────────────────────────────────
+# Each rule runs only when its key is true; a custom or prefix-only
+# convention file that omits them gets none of these findings.
+prohibit_legacy_always: true              # `always @(...)` -> always_ff / always_comb
+prohibit_anonymous_enums: true            # `enum {...} sig;` -> typedef enum ... _e
+prohibit_two_state_types: true            # bit/int/byte/... variables -> logic
+require_named_generate_blocks: true       # generate if/for blocks need `: name`
+enforce_reset_style: true                 # always_ff: active-low negedge rst_n*, `or` not `,`
+require_unique_case: true                 # `unique case` / `priority case`
+require_case_default: true                # every case has `default:`
+prohibit_wildcard_port_connections: true  # `.*` -> explicit .port(signal)
 
 # ─── Reject `_<digit>` suffix on signal names ─────────────────────
 # lowRISC: "Avoid `foo_1`, `foo_2`-style suffixes". Pipeline stages
@@ -82,11 +105,6 @@ comb_input_suffix: "_d"
 reject_digit_only_suffix: true
 
 # ─── Parameter / typedef conventions ───────────────────────────────
-# Documented for forward compatibility. ConventionChecker currently
-# operates on port names only -- parameter and typedef checks await
-# a ConnectionExtractor enhancement that captures Parameter/Typedef
-# symbols from the slang AST.
-#
 # lowRISC: parameters use UpperCamelCase, package-level constants
 # may use ALL_CAPS, typedef structs/unions end with `_t`,
 # typedef enums end with `_e`.

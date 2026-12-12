@@ -21,8 +21,11 @@ checkers:
 `pattern` requires the entire name to match; `forbidden` reports when the
 entire name matches. Each rule needs exactly one of these ECMAScript regex
 fields, a unique `id`, a description, a target, and `error`, `warning`, or
-`info` severity. Invalid schemas and regexes fail the conn run visibly.
-Findings use type `CONVENTION` and include `rule_id` in JSON. A conn waiver
+`info` severity. Invalid schemas and regexes stop the conn run with an
+`svlens conn: error: --user-rules '<file>': ...` line and exit code 255.
+Findings use type `CONVENTION` and include `rule_id` in JSON; their severity
+(`ERROR`, `WARN`, `INFO`) counts toward the exit code like any other issue,
+so `--fail-on error` ignores `warning` rules. A conn waiver
 can match that ID through its `type` field, for example `type: USR-001`.
 Conn also accepts a source comment directly above or on a declaration:
 

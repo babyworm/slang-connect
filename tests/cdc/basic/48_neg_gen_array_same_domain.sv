@@ -1,8 +1,7 @@
 // Test 48 (paired NEGATIVE for fixture 47): same `u_sub.gen_blk[1].q_inner`
 // hierarchical read pattern but parent and submodule share the
-// same physical clock (cb). After clock unification + the
-// generate-array name normalization, both FFs live in the same
-// domain and there must be NO crossing reported.
+// same physical clock (cb). After clock unification, both FFs
+// live in the same domain and there must be NO crossing reported.
 //
 // Guards against the gen-array hier-ref fix over-classifying
 // same-domain reads as CDC crossings.

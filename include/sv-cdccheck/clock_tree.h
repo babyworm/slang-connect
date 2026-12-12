@@ -33,20 +33,23 @@ public:
     /// Optionally load SDC constraints before analysis
     void loadSdc(const SdcConstraints& sdc);
 
-    /// Configure the safe-cell registry used by the Ac_cdc05 detector.
-    /// Each set is matched against the slang Definition.name of the
-    /// instance driving a clock signal. The default (empty) sets cause
-    /// every comb-driven clock to be flagged.
+    /// Configure the glitch-free clock mux registry used by the Ac_cdc05
+    /// detector. Each name is matched against the slang Definition.name of
+    /// the instance driving a clock signal; an empty set causes every
+    /// comb-driven clock (local assign or child-instance output) to be
+    /// flagged. Synchronizer cells (--sync-cell) are handled by SyncVerifier.
     void setSafeMuxCells(const std::unordered_set<std::string>& names) {
         safe_mux_cells_ = names;
-    }
-    void setSafeSyncCells(const std::unordered_set<std::string>& names) {
-        safe_sync_cells_ = names;
     }
 
     /// Run full clock tree analysis
     void analyze();
     size_t skippedSdcRelationshipGroups() const { return skipped_sdc_relationship_groups_; }
+
+    /// Line-tagged warnings for SDC create_clock / create_generated_clock
+    /// source objects that name no port, pin, or net of the elaborated design
+    /// (typically a typo that leaves the declared clock without members).
+    std::vector<SdcDiagnostic> checkSdcTargets() const;
 
     /// Walk continuous assigns in every instance and mark any clock
     /// source whose origin signal is driven by a combinational mux /
@@ -68,7 +71,6 @@ private:
     ClockDatabase& clock_db_;
     std::optional<SdcConstraints> sdc_;
     std::unordered_set<std::string> safe_mux_cells_;
-    std::unordered_set<std::string> safe_sync_cells_;
     size_t skipped_sdc_relationship_groups_ = 0;
 
     // ── Phase 1a: Source identification ──
@@ -122,9 +124,9 @@ private:
     /// Detect fixed-ratio clock dividers: unconditional or reset-only q <= ~q
     void detectClockDividers();
 
-    /// Recursive helper for clock divider detection
-    void detectClockDividersInInstance(const slang::ast::InstanceSymbol& inst,
-                                       const std::string& inst_path);
+    /// Recursive helper for clock divider detection: an instance body or a
+    /// generate block, at `inst_path`
+    void detectClockDividersInInstance(const slang::ast::Scope& scope, const std::string& inst_path);
 
     /// Check a statement for toggle pattern (q <= ~q)
     void checkTogglePattern(const slang::ast::Statement& stmt, const std::string& clock_name,
@@ -137,8 +139,9 @@ private:
     /// registers to generated clocks (Finding 1 guard).
     void collectUsedClockNames();
 
-    /// Recursive helper for collectUsedClockNames.
-    void collectUsedClockNamesInInstance(const slang::ast::InstanceSymbol& inst);
+    /// Recursive helper for collectUsedClockNames: an instance body or a
+    /// generate block.
+    void collectUsedClockNamesInInstance(const slang::ast::Scope& scope);
 
     /// Populated by collectUsedClockNames(); consumed by checkTogglePattern.
     std::unordered_set<std::string> used_clock_names_;

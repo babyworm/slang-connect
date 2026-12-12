@@ -4,18 +4,41 @@
 #include "slang/ast/Statement.h"
 #include "slang/ast/expressions/AssignmentExpressions.h"
 
+#include <cstdint>
 #include <functional>
+#include <optional>
+#include <span>
 #include <string>
 #include <vector>
+
+namespace slang::ast {
+class CallExpression;
+class EvalContext;
+class GenerateBlockSymbol;
+} // namespace slang::ast
 
 namespace sv_cdccheck {
 
 /// Extract signal name from a NamedValueExpression
 std::string extractSignalName(const slang::ast::Expression& expr);
 
+/// The path segment of an instantiated generate block, spelled as slang's
+/// getHierarchicalPath() spells it: the label (`g_a`), a loop entry's label
+/// and index (`g_a[0]`), or the LRM's `genblk<n>` for an unlabeled block.
+std::string generateBlockName(const slang::ast::GenerateBlockSymbol& block);
+
+/// The arguments whose values a function call reads: all of them, or none
+/// for a system function that only asks about its argument's type or shape
+/// ($bits, $size, $left, ...).
+std::span<const slang::ast::Expression* const> callReads(const slang::ast::CallExpression& call);
+
+/// Elaboration puts named pattern elements in declaration order.
+std::span<const slang::ast::Expression* const> positionalOperands(const slang::ast::Expression& expr);
+
 /// Collect all referenced signal names from an expression (RHS of assignment).
 /// Handles NamedValue, HierarchicalValue, UnaryOp, BinaryOp, ConditionalOp,
-/// Concatenation, ElementSelect, RangeSelect, and Conversion expressions.
+/// Concatenation, ElementSelect, RangeSelect, Conversion and the arguments
+/// a function call reads (callReads).
 void collectReferencedSignals(const slang::ast::Expression& expr,
                               std::vector<std::string>& signals);
 
@@ -23,12 +46,23 @@ void collectReferencedSignals(const slang::ast::Expression& expr,
 struct AssignInfo {
     std::string lhs_name;
     std::vector<std::string> rhs_signals;
+    /// The LHS expression naming the target (the variable, member, bit or
+    /// slice written) and the value written to it: the RHS, or its slice
+    /// when an LHS concatenation pairs with an RHS concatenation.
+    const slang::ast::Expression* target = nullptr;
+    const slang::ast::Expression* value = nullptr;
+    const slang::ast::AssignmentExpression* assignment = nullptr;
+    std::vector<const slang::ast::Expression*> guards;
 };
 
 /// Collect assignments from a statement tree. For each assignment LHS = RHS,
-/// records which signals the RHS references.
+/// records which signals the RHS references. Follows blocks, if/else, case
+/// items (and default) and for/foreach loop bodies.
 void collectAssignments(const slang::ast::Statement& stmt,
                         std::vector<AssignInfo>& assignments);
+
+/// Block-local variables written before use on every invocation.
+std::vector<const slang::ast::ValueSymbol*> blockTemporaries(std::span<const AssignInfo> writes);
 
 /// Split an Assignment expression into one (lhs_name, rhs_signals) pair per
 /// LHS sub-target and invoke `emit` for each. Handles three LHS kinds:
@@ -45,5 +79,45 @@ void collectAssignments(const slang::ast::Statement& stmt,
 void splitAssignmentByLHS(
     const slang::ast::AssignmentExpression& assign,
     const std::function<void(std::string, std::vector<std::string>)>& emit);
+
+/// splitAssignmentByLHS that also passes, for each target, the LHS
+/// expression naming it (the variable, member, bit or slice written) and the
+/// RHS expression feeding it alone: the RHS or its positional slice, and
+/// nullptr when one RHS is broadcast over several targets.
+void splitAssignmentTargets(
+    const slang::ast::AssignmentExpression& assign,
+    const std::function<void(std::string, std::vector<std::string>, const slang::ast::Expression& target,
+                             const slang::ast::Expression* rhs)>& emit);
+
+/// True when @p expr copies one signal unchanged: a variable, net or struct
+/// member reference, or one constant-index bit of it, through
+/// width-preserving conversions only. Any operator, slice or dynamic index
+/// is logic and gives false. With @p eval, an index is constant when it
+/// evaluates there (a loop variable the caller has bound counts).
+bool isPlainCopy(const slang::ast::Expression& expr, slang::ast::EvalContext* eval = nullptr);
+
+/// Bits [lsb, lsb + width) of a `total`-bit packed value, counted from its
+/// least significant bit.
+struct BitSpan {
+    int64_t lsb = 0;
+    int64_t width = 0;
+    int64_t total = 0;
+    bool operator==(const BitSpan&) const = default;
+};
+
+/// The bits @p expr names in its variable: all of a packed variable, net or
+/// struct member reference, or the part a constant-index bit, element or
+/// simple constant slice of one selects (selects may nest). nullopt for a
+/// dynamic index, an indexed part-select, an operator or an unpacked type.
+/// @p eval as for isPlainCopy.
+std::optional<BitSpan> constantBitSpan(const slang::ast::Expression& expr, slang::ast::EvalContext* eval = nullptr);
+
+/// True when writing @p rhs to @p target copies one signal unchanged: a
+/// whole variable or member fed by a plain copy (isPlainCopy), or bits of a
+/// variable fed by the bits at the same positions of an equally wide value
+/// (`q[1] <= d[1]`, `q[3:2] <= d[3:2]`). A bit swap, a shift or a resize is
+/// not a copy. @p eval as for isPlainCopy.
+bool copiesUnchanged(const slang::ast::Expression& target, const slang::ast::Expression& rhs,
+                     slang::ast::EvalContext* eval = nullptr);
 
 } // namespace sv_cdccheck

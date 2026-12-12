@@ -62,12 +62,16 @@ jobs:
           if [ "$RUNNER_OS" = "macOS" ]; then
             PREFIX_PATH="$HOME/.local;/opt/homebrew"
             JOBS=$(sysctl -n hw.ncpu)
+            RUNTIME_RPATH='@loader_path/lib'
           else
             JOBS=$(nproc)
+            RUNTIME_RPATH='$ORIGIN/lib'
           fi
           cmake -B build-release \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$PREFIX_PATH" \
+            -DCMAKE_BUILD_RPATH="$RUNTIME_RPATH" \
+            -DBUILD_TESTING=OFF \
             -DSVLENS_FETCH_DEPS=OFF
           cmake --build build-release -j"$JOBS"
 
@@ -77,6 +81,9 @@ jobs:
           ./build-release/svlens --help | head -20
 
       - name: Package release archive
+        env:
+          # Bundled docs link files the archive does not ship to this ref.
+          SVLENS_DOCS_REF: ${{ github.ref_name }}
         run: |
           chmod +x scripts/package-release.sh
           ./scripts/package-release.sh build-release "$ARTIFACT_NAME" dist
@@ -86,6 +93,29 @@ jobs:
           cd dist
           shasum -a 256 "${ARTIFACT_NAME}.tar.gz" "${ARTIFACT_NAME}.zip" > "${ARTIFACT_NAME}.sha256"
           cat "${ARTIFACT_NAME}.sha256"
+
+      - name: Verify relocated archive and bundled runtimes
+        run: |
+          mkdir archive-smoke
+          tar -xzf "dist/${ARTIFACT_NAME}.tar.gz" -C archive-smoke
+          BINARY="$PWD/archive-smoke/${ARTIFACT_NAME}/svlens"
+          "$BINARY" --version
+          "$BINARY" --help > /dev/null
+          mkdir archive-smoke/bin
+          ln -s "../${ARTIFACT_NAME}/svlens" archive-smoke/bin/svlens
+          archive-smoke/bin/svlens --version
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            codesign --verify "$BINARY"
+            if otool -L "$BINARY" | grep -E '/(opt/homebrew|usr/local|home/runner)/'; then
+              echo 'ERROR: archive retains a build-machine runtime path'
+              exit 1
+            fi
+          else
+            if ldd "$BINARY" | grep -E '(libfmt|libyaml-cpp)' | grep -Fv "$PWD/archive-smoke/"; then
+              echo 'ERROR: archive does not resolve its bundled runtimes'
+              exit 1
+            fi
+          fi
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v6
@@ -104,5 +134,40 @@ jobs:
             dist/${{ matrix.artifact }}.tar.gz
             dist/${{ matrix.artifact }}.zip
             dist/${{ matrix.artifact }}.sha256
+          body_path: docs/releases/${{ github.ref_name }}.md
+          fail_on_unmatched_files: true
+
+  # Render the Homebrew formula template for this tag. Its sha256 is of the
+  # GitHub source tarball, which only exists once the tag is pushed, so it
+  # cannot be committed beforehand (see packaging/homebrew/README.md).
+  homebrew-formula:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build-release-archive
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Render svlens.rb from the tag's source tarball
+        env:
+          TAG: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          curl -fsSL --retry 3 -o source.tar.gz \
+            "https://github.com/${REPOSITORY}/archive/refs/tags/${TAG}.tar.gz"
+          ./packaging/homebrew/render-formula.sh "${TAG#v}" source.tar.gz dist/svlens.rb
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: homebrew-formula
+          path: dist/svlens.rb
+
+      - name: Attach to GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: dist/svlens.rb
           body_path: docs/releases/${{ github.ref_name }}.md
           fail_on_unmatched_files: true

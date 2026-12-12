@@ -5,8 +5,8 @@ SystemVerilog structural analysis toolkit built on slang v10+.
 ## Build & Test
 
 ```bash
-make build    # Release build
-make test     # Run full test suite (570+ tests)
+make build    # Default build: no CMAKE_BUILD_TYPE, asserts enabled (make release = optimized)
+make test     # Run full test suite (full ctest suite)
 make debug    # Debug build
 ```
 

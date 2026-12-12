@@ -580,6 +580,41 @@ TEST_CASE("Phase4: standard clock names do not trigger CONVENTION", "[phase4][co
     }
 }
 
+TEST_CASE("Phase4: clock-name advice states the rule it applies, and the name does not set the relationship",
+          "[phase4][convention]") {
+    // aclk got "Use *clk*" advice although it contains clk: the rule wants
+    // clk as a word set off by '_'. Its relationship to clk_b also read
+    // inferred_asynchronous, while a_clk's read asynchronous, from the name
+    // alone.
+    auto compilation = compileSV(R"(
+        module clock_words(input logic clk_b, aclk, a_clk, d, output logic q1, q2);
+            logic s;
+            always_ff @(posedge clk_b) s <= d;
+            always_ff @(posedge aclk) q1 <= s;
+            always_ff @(posedge a_clk) q2 <= s;
+        endmodule
+    )");
+
+    FullPipeline pipeline;
+    pipeline.run(*compilation);
+
+    REQUIRE(pipeline.crossings.size() == 2);
+    for (const auto& c : pipeline.crossings) {
+        INFO(c.dest_signal << ": " << c.recommendation);
+        CHECK(c.relationship == "asynchronous");
+        CHECK(c.recommendation.find("*clk*") == std::string::npos);
+        const bool advised = c.recommendation.find("non-standard clock naming") != std::string::npos;
+        if (c.dest_signal == "clock_words.q1") {
+            CHECK(advised);
+            CHECK(
+                c.recommendation.find("(clock_words.aclk): name a clock with clk, clock or ck as a word of its own") !=
+                std::string::npos);
+        } else {
+            CHECK_FALSE(advised);
+        }
+    }
+}
+
 // =============================================================================
 // 7. Waiver count in AnalysisResult
 // =============================================================================

@@ -3,17 +3,18 @@ const path = require('node:path');
 // Category display order for the CDC tree; unknown categories sort last.
 const CATEGORY_ORDER = ['VIOLATION', 'CAUTION', 'CONVENTION', 'INFO', 'WAIVED'];
 
-// Resolve a 1-based report location to a 0-based editor position inside the
-// workspace, or null when the location is missing or points outside it.
+// Resolve a 1-based report location to a 0-based editor position. Report
+// paths are relative to the directory svlens ran in (the workspace folder).
+// Files outside that folder are still located, and flagged, so findings in
+// shared IP or library RTL are not dropped. Returns null without a file/line.
 function resolveLocation(file, line, column, workspaceRoot) {
   if (!file || !Number.isInteger(line) || line < 1) return null;
   const filename = path.resolve(workspaceRoot, file);
   const relative = path.relative(workspaceRoot, filename);
-  if (relative === '..' || relative.startsWith('..' + path.sep)
-      || path.isAbsolute(relative)) {
-    return null;
-  }
-  return {file: filename, line: line - 1, column: Math.max(0, (column || 1) - 1)};
+  const outsideWorkspace = relative === '..' || relative.startsWith('..' + path.sep)
+    || path.isAbsolute(relative);
+  return {file: filename, line: line - 1, column: Math.max(0, (column || 1) - 1),
+          outsideWorkspace};
 }
 
 // Prefer the destination FF location; fall back to the source endpoint.
@@ -26,12 +27,14 @@ function crossingLocation(crossing, workspaceRoot) {
 function locatedIssues(report, workspaceRoot) {
   const grouped = new Map();
   let withoutLocation = 0;
+  let outsideWorkspace = 0;
   for (const issue of report.issues || []) {
     const location = resolveLocation(issue.file, issue.line, issue.column, workspaceRoot);
     if (!location) {
       withoutLocation += 1;
       continue;
     }
+    if (location.outsideWorkspace) outsideWorkspace += 1;
     const items = grouped.get(location.file) || [];
     items.push({
       line: location.line,
@@ -42,7 +45,17 @@ function locatedIssues(report, workspaceRoot) {
     });
     grouped.set(location.file, items);
   }
-  return {grouped, withoutLocation};
+  return {grouped, withoutLocation, outsideWorkspace};
+}
+
+// A recognized synchronizer has no recommendation; its generic rationale
+// ("synchronization is required") would misdescribe it.
+function crossingDetail(crossing) {
+  if (crossing.recommendation) return crossing.recommendation;
+  if (crossing.sync_type && crossing.sync_type !== 'none') {
+    return `synchronized by a recognized ${crossing.sync_type} synchronizer; no action required`;
+  }
+  return crossing.rationale || crossing.category;
 }
 
 function locatedCrossings(report, workspaceRoot) {
@@ -57,10 +70,35 @@ function locatedCrossings(report, workspaceRoot) {
         severity: crossing.category === 'VIOLATION' ? 'ERROR'
           : crossing.category === 'CAUTION' ? 'WARN' : 'INFO',
         type: crossing.rule || 'CDC',
-        detail: `${crossing.source} → ${crossing.dest}: ` +
-          (crossing.recommendation || crossing.rationale || crossing.category),
+        detail: `${crossing.source} → ${crossing.dest}: ${crossingDetail(crossing)}`,
       };
     });
+  return locatedIssues({issues}, workspaceRoot);
+}
+
+// One output-channel line describing where findings went.
+function locationSummary(label, count, noun, {withoutLocation, outsideWorkspace}) {
+  let text = `${label}: ${count} ${noun}; ${withoutLocation} without a source location`;
+  if (outsideWorkspace) {
+    text += `; ${outsideWorkspace} in files outside the workspace folder ` +
+      '(listed in the Problems panel)';
+  }
+  return text + '.';
+}
+
+// Compiler diagnostics that svlens prints to stderr on failure, in the
+// "file:line:column: severity: message" form, grouped like locatedIssues().
+const DIAGNOSTIC_LINE = /^(.+?):(\d+):(\d+): (fatal error|error|warning|note): (.*)$/;
+const DIAGNOSTIC_SEVERITY = {'fatal error': 'ERROR', error: 'ERROR', warning: 'WARN', note: 'INFO'};
+
+function compilerDiagnostics(stderr, workspaceRoot) {
+  const issues = [];
+  for (const raw of String(stderr || '').split(/\r?\n/)) {
+    const match = DIAGNOSTIC_LINE.exec(raw.replace(/\x1b\[[0-9;]*m/g, '').trim());
+    if (!match) continue;
+    issues.push({file: match[1], line: Number(match[2]), column: Number(match[3]),
+                 severity: DIAGNOSTIC_SEVERITY[match[4]], detail: match[5]});
+  }
   return locatedIssues({issues}, workspaceRoot);
 }
 
@@ -77,7 +115,7 @@ function crossingTree(report, workspaceRoot) {
       label: `${crossing.rule || 'CDC'}: ${crossing.source} → ${crossing.dest}`,
       description: crossing.source_domain && crossing.dest_domain
         ? `${crossing.source_domain} → ${crossing.dest_domain}` : '',
-      tooltip: crossing.recommendation || crossing.rationale || category,
+      tooltip: crossingDetail(crossing) || category,
       location: crossingLocation(crossing, workspaceRoot),
     });
     groups.set(category, items);
@@ -95,4 +133,5 @@ function crossingTree(report, workspaceRoot) {
     }));
 }
 
-module.exports = {locatedIssues, locatedCrossings, crossingTree};
+module.exports = {locatedIssues, locatedCrossings, crossingTree, compilerDiagnostics,
+                  locationSummary};

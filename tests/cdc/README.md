@@ -10,10 +10,43 @@ The runner is `tests/test_cdc_golden.sh` (invoked by ctest as the
 `integration_cdc_golden` test). It compares the actual svlens output
 against the golden values byte-equivalent and fails on any deviation.
 
-The optional `make test-sva-sim` target requires Verilator and executes
-generated SVA with three valid and three deliberately mutated RTL fixtures.
-It catches assertions that parse but never fire; it does not simulate the
-OpenTitan SoC or every SVA template.
+The optional `make test-sva-sim` target (`tests/test_cdc_sva_sim.py`)
+requires Verilator. It emits SVA for six fixtures (`03_two_ff_sync`,
+`nff_sva`, `fifo_transfer_sva`, `reqack_data_sva`, `57_sync_clear_tail_sva`,
+`59_shared_sync_reset_sva`) and simulates each with its `*_tb.sv` bench
+twice: the valid RTL must pass, and the RTL built with the fixture's
+`SVLENS_*_MUTATE` define must fail the named assertion. It catches
+assertions that parse but never fire; it does not simulate the OpenTitan
+SoC or every SVA template.
+
+Before simulating, the same script checks assertion ids, and that part needs
+no Verilator: `--labels-only` stops after it, and ctest runs that form as
+`cdc_sva_labels` on every `make test`. For the six fixtures above and two
+more whose assertion checks fewer stages than the chain has
+(`58_sync_clear_unstated_sva`, `61_case_loop_sync_chain`), it requires an
+assertion id with the expected suffix (`_3ff`, `_4ff`, ...) and that every
+flop-chain id's `_<N>ff` equals the crossing's `sync_stages`.
+
+## Golden file keys
+
+Every `golden/<name>.json` holds:
+
+| Key | Checked against |
+|-----|-----------------|
+| `expected_violations` | svlens' exit code and the report's VIOLATION count (no fixture passes `--strict`) |
+| `expected_infos` | the report's INFO count |
+| `expected_crossings` | the number of crossings in the report |
+
+Optional keys, each checked only when present:
+
+| Key | Checked against |
+|-----|-----------------|
+| `expected_sync_types` | every crossing's `sync_type`, in report order (`none`, `two_ff`, `three_ff`, `n_ff`, `handshake`, ...) |
+| `expected_sync_stages` | `sync_stages` in report order, for the crossings that carry one (flop chains and the patterns built on them); the others are skipped |
+| `expected_sva_ids` | the run adds `--emit-sva`; the `sva_assertion_id` of every crossing that has one, in report order (a crossing without an assertion has a null id and is skipped, so `[]` pins "no crossing has an assertion") |
+| `expected_sva_text` | strings that must each appear in the emitted SVA file (a fixed-string match within one line); read only when `expected_sva_ids` is present |
+
+Values hold no double quotes: the runner reads them with `grep`.
 
 ## Pairing principle
 
@@ -34,17 +67,35 @@ anyway) on every rule.
 |------|-------------|----------|--------------------|
 | `Ac_cdc01` | missing 2-FF synchronizer | `02_missing_sync` (1 VIOL) | `27_neg_ac_cdc01_proper_sync` (1 INFO) |
 | `Ac_cdc01` | single-stage destination FF (insufficient) | `14_single_ff_only` (1 VIOL) | `04_three_ff_sync` (1 INFO) |
-| `Ac_cdc02` | combinational logic before sync FF | `05_comb_before_sync` (1 CAUT) | `28_neg_ac_cdc02_clean_path` (1 INFO) |
+| `Ac_cdc01` | missing synchronizer behind logic at a module boundary | `64_xor_boundary_logic` (8 VIOL), `63_xor_uart_capture` (3 VIOL) | `64_xor_boundary_logic` `u_rx_same` (same clock, no crossing) |
+| `Ac_cdc01` | missing synchronizer behind logic (stays a VIOLATION; the recommendation adds Ac_cdc02) | `65_xor_comb_unsynced` (4 VIOL) | `66_xor_port_expr_sync` (synchronized: 2 CAUT Ac_cdc02) |
+| `Ac_cdc02` | combinational logic before sync FF | `05_comb_before_sync` (1 CAUT), `66_xor_port_expr_sync` (2 CAUT, logic in a port connection) | `28_neg_ac_cdc02_clean_path` (1 INFO) |
 | `Ac_cdc03` | reconvergence (multiple bits, same domain pair) | `12_multi_crossing_mixed` (2 CAUT + 1 VIOL) | `29_neg_ac_cdc03_distinct_pairs` (Ac_cdc03 silent; fan-out CAUT fires instead) |
 | `Ac_cdc06` | FF-generated async reset crossing requiring deassertion review | `19_missing_reset_sync` (1 CAUT), `inverted_reset_alias` (runner CAUT) | `30_neg_ac_cdc06_synced_reset` (1 INFO); conditional/overwritten inversion unit tests stay unresolved |
 | `Ac_cdc11` | source signal crosses to multiple async domains | `20_fanout_mixed_sync` (1 VIOL + 1 CAUT) | `03_two_ff_sync` (1 INFO, single dest) |
 | `Ac_cdc04` | wide-bus crossing without gray code or handshake | `15_bus_cdc_no_gray` (1 CAUT) | `32_neg_ac_cdc04_single_bit` (1 INFO) |
-| `Ac_cdc05` | flop clock driven by combinational expression (raw mux without glitch-free primitive or SDC declaration) | `21_clock_mux` (1 VIOL) | `34_neg_ac_cdc05_safe_mux_cell` (registered safe cell via `--glitch-free-mux-cell`, 0/0/0), `35_neg_ac_cdc05_sdc_clock_mux` (SDC `create_generated_clock`, 0/0/0) |
+| `Ac_cdc05` | flop clock driven by combinational expression (raw mux without glitch-free primitive or SDC declaration), or by a `sel ? a : b` mux inside a child instance | `21_clock_mux` (1 VIOL), `usage/submodule_clock_mux` (CLI test, 1 VIOL) | `34_neg_ac_cdc05_safe_mux_cell` (registered safe cell via `--glitch-free-mux-cell`, 0/0/0; 1 VIOL without the flag, checked by `test_cdc_cli_usage.sh`), `35_neg_ac_cdc05_sdc_clock_mux` (SDC `create_generated_clock`, 0/0/0) |
 
 The `27`-`30` fixtures are minimal mirrors of their positive
 counterparts -- same structural shape, just with the issue removed --
 so a regression that re-introduces a false positive on those patterns
 will fail the golden immediately.
+
+## CLI usage fixtures (`usage/`)
+
+`tests/cdc/usage/` holds small designs used only by `tests/test_cdc_cli_usage.sh`
+(ctest `cdc_cli_usage`), which checks the command-line contract rather than
+golden counts: exit 255 for usage/input/write errors, strict `--sdc`,
+`--clock-yaml`, `--waiver` and `--cdc-config` loading, `-q` output, waiver
+provenance, `--sync-cell` (`sync_cell.sv`), `--glitch-free-mux-cell`
+(`submodule_clock_mux.sv`), and `-v <libfile>` forwarding (`lib_user.sv` +
+`lib_cell.sv`). It also covers `--sync-stages` counting the real chain length
+(`sync_stage_count.sv`: a 4-FF chain and 3/4-stage shift-register syncs),
+parameter-selected clocks that are not Ac_cdc05 muxes
+(`param_clock_select.sv`), a top named like a built-in sync cell that keeps
+its VIOLATION (`top_named_sync.sv`), SDC pins inside generate-for entries
+(`generate_pins.sv`), and the 254 cap on the findings exit code
+(`many_violations.sv`).
 
 ## "No false positive" guards
 
@@ -152,17 +203,88 @@ where the cautions are Ac_cdc03 reconvergence (multiple bits across
 the same domain pair, identical handling to fixture 23). The
 underlying data-path tracing remains end-to-end correct.
 
+## Stage counting and stage-transfer assertions (53-62, 67)
+
+A flop is a synchronizer stage only if, on every pass through its always
+block outside its recognized asynchronous reset branch, every bit is
+written, the last write to each bit copies the same bits of the previous
+stage unchanged or sets a constant, and every bit is copied on some pass.
+A write to a packed struct member writes the member's bits: a constant ties
+them off, any other value is not the stage's copy. Case items (with their
+default) and loops with constant bounds are walked; anything else that may
+write the flop (a dynamic loop, a break, a user task) makes it no stage. The
+stage-transfer assertion (`--emit-sva`) checks the counted chain on the
+clock edges where a 1-bit synchronous reset or clear is inactive (the
+antecedent before `|=>`); a condition it cannot state (a case item, a
+multi-bit test, a signal the block writes with a blocking assignment,
+another event of the sensitivity list such as `por_n`) shortens the
+assertion, and its id keeps the chain's `_<N>ff`.
+
+| Fixture | Pattern |
+|---------|---------|
+| `53_neg_unused_module_flops` | Only the `--top` hierarchy is analyzed: an uninstantiated module's crossing neither appears nor turns the real 2-FF sync into an Ac_cdc03 CAUTION (1 INFO two_ff). |
+| `54_shift_sync_tail_flop` | pulp `sync.sv` shift register (3 stages) followed by a 1-bit flop: n_ff, sync_stages 4. |
+| `55_neg_deserializer_stage_count` | An 8-bit deserializer read in parallel is no 8-stage synchronizer: two_ff, sync_stages 2. |
+| `56_neg_enabled_reg_after_sync` | An enabled register after a 2-FF sync is no third stage: two_ff, sync_stages 2. |
+| `57_sync_clear_tail_sva` | Third stage with a 1-bit synchronous clear: three_ff/3, every stage asserted under `!clr \|=>` (simulated by `make test-sva-sim`). |
+| `58_sync_clear_unstated_sva` | Third stage cleared on a 2-bit mode: three_ff/3, stages 1-2 asserted, id `cdc_INFO_1_3ff` (labels check). |
+| `59_shared_sync_reset_sva` | 3-FF chain in one block with a shared synchronous reset: three_ff/3, every stage asserted under `!srst \|=>` (simulated). |
+| `60_neg_last_write_override` | `s3 <= s2; s3[0] <= 1'b0;`: the last write wins, s3 is no stage (two_ff/2, no `s3 == $past(s2)`). |
+| `61_case_loop_sync_chain` | Stages written in a case statement and a constant-bound for loop: n_ff/4, stages 1-2 asserted (labels check). |
+| `62_case_loop_missing_sync` | Flops written only in a case item or a loop are found: 2 VIOL (used to be 0 crossings). |
+| `67_neg_struct_member_override` | `s3 <= s2; s3.a <= 1'b0;` on a packed struct: the member write overrides its bits as a bit select does, s3 is no stage (two_ff/2, no `s3 == $past(s2)`; used to be three_ff/3). |
+
+`18_internal_reset_cdc` and `30_neg_ac_cdc06_synced_reset` pin the
+`por_n` case: their 2-FF chain under an asynchronous control svlens does
+not recognize as a reset by name gets no stage-transfer assertion
+(`expected_sva_ids: []`), never a `por_n |=>` antecedent.
+
+## Crossings through logic at module boundaries (63-66, 68-71)
+
+A clk_b register (a UART receive register) capturing the XOR of clk_a
+flops. Connectivity resolves names through plain port connections, flop
+outputs, and the assigns, net declaration assignments (`wire w = a ^ b;`)
+and always_comb / always_latch writes of the capturing instance, where every
+write to a net counts (a default assignment first hides nothing). When they
+find no source flop, it walks the elaborated instances: input port
+connections that are expressions, assigns, net declaration assignments and
+combinational always blocks (`always @*` included) in any instance, and
+logic behind a child's output port. The walk follows declarations (a net of
+one generate block is not a same-named net of another). Both follow bits: a
+reader of `bus[1]` or of a packed struct member is fed by the drivers of
+those bits only, and a reader of `w[0]` of `assign w = {a, b};` by `b`
+only. A function call reads its arguments. Logic in front of a
+crossing with no synchronizer keeps it an Ac_cdc01 VIOLATION (the
+recommendation adds Ac_cdc02); logic in front of a synchronizer is an
+Ac_cdc02 CAUTION.
+
+| Fixture | Pattern |
+|---------|---------|
+| `63_xor_uart_capture` | Regression guard: the XOR inside the UART's always_ff (operands on two ports) and a one-module `a_q ^ b_q` (clk_a ^ clk_b) capture: 3 VIOL. Already reported before the hierarchy walk. |
+| `64_xor_boundary_logic` | XOR in a port connection, in a two-source parent assign, behind the source module's output port, and two levels up through a wrapper: 8 VIOL (used to be 0 crossings); `u_rx_same` (clk_a capture) is no crossing. |
+| `65_xor_comb_unsynced` | XOR in an assign and an always_comb inside the UART, no synchronizer: 4 VIOL (used to be 4 Ac_cdc02 CAUTIONs, exit 0). |
+| `66_xor_port_expr_sync` | 2-FF synchronizer fed `.i_bit(a_q ^ b_q)`: 2 CAUT Ac_cdc02 two_ff/2 (used to be 0 crossings). |
+| `68_neg_bus_slice_domains` | Bits of a net (child outputs, assigns to bits, an LHS concatenation, and an assign, always_comb write or net declaration assignment of a whole net `{b_q, a_q}` in the reading module) and members of a packed struct from clk_a and clk_b; every clk_b reader reads clk_b bits only: no crossing (used to be 7 false VIOL; 2 false CAUT before the hierarchy walk). |
+| `69_bus_slice_sync` | Each bit of a clk_a bus synchronized on its own: 2 CAUT Ac_cdc03 two_ff/2, each synchronizer from its own bit (used to be 4 crossings). |
+| `70_xor_comb_netdecl_func` | XOR in an always_comb that sets a default first (in the UART and in the parent), in a net declaration assignment, and in a function call on a port: 8 VIOL (used to be 2). |
+| `71_neg_generate_scope_nets` | Two generate blocks each declare a net `t`, one from clk_a, one from clk_b; g1's clk_b flop reads g1.t: no crossing (used to be 1 false VIOL). |
+| `72_neg_generate_loop_same_names` | Two generate loops each declare a flop `r`, g_a's on clk_a and g_b's on clk_b, each read in its own domain: no crossing (used to be 1 false VIOL: both entries were `genblk0.r`, one flop). |
+| `73_generate_loop_same_names_xdom` | Loop g_src's clk_a flop `r` feeds loop g_dst's clk_b flop `r`: 1 VIOL `g_src[0].r -> g_dst[0].r` (used to be 0 crossings: both were `genblk0.r`). |
+| `74_generate_written_var_xdom` | Module-scope `q[i]` written in loop g_ch and `p` written in if-generate g_if on clk_a, read in the module on clk_b: 3 VIOL, one per written flop (used to be 0 crossings). |
+
 ## Adding a new fixture
 
-1. Pick the next free number `NN` (currently 27 onwards).
+1. Pick the next free number `NN` (currently 75 onwards).
 2. Create `tests/cdc/basic/NN_<name>.sv` with the design under test.
 3. (Optional) Create `tests/cdc/basic/NN_<name>.sdc` if the test
    needs SDC clock declarations. The runner picks it up automatically.
 4. Run svlens against the fixture and confirm the `(violations, infos,
    crossings)` it actually produces.
 5. Create `tests/cdc/golden/NN_<name>.json` with the matching
-   expectations. Schema: `{"expected_violations": N, "expected_infos":
-   N, "expected_crossings": N}`.
+   expectations: at least `{"expected_violations": N, "expected_infos":
+   N, "expected_crossings": N}`, plus any optional key from
+   [Golden file keys](#golden-file-keys) the fixture is about (sync type,
+   stage count, SVA id or text).
 6. Register the fixture in `tests/test_cdc_golden.sh`:
    `check_fixture "NN_<name>" "<top_module_name>"`.
 7. Update this README's appropriate matrix and run

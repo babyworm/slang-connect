@@ -16,7 +16,7 @@ if ! grep -q 'svlens conn v' <<<"$HELP_OUT"; then
     echo "FAIL: --help missing version banner"
     exit 1
 fi
-if ! grep -q 'Usage: svlens conn' <<<"$HELP_OUT"; then
+if ! grep -A1 '^Usage:' <<<"$HELP_OUT" | grep -q '^  svlens conn \[OPTIONS\]'; then
     echo "FAIL: --help missing usage"
     exit 1
 fi
@@ -24,7 +24,7 @@ echo "PASS: help"
 
 # Test 0b: --version works
 VERSION_OUT="$($BINARY conn --version)"
-if ! grep -q '^svlens conn 0\.4\.0$' <<<"$VERSION_OUT"; then
+if ! grep -q '^svlens conn 0\.4\.1$' <<<"$VERSION_OUT"; then
     echo "FAIL: --version output unexpected: $VERSION_OUT"
     exit 1
 fi

@@ -14,7 +14,9 @@ class SetupDepsTests(unittest.TestCase):
             config = prefix / "lib" / "cmake" / "slang" / "slangConfig.cmake"
             config.parent.mkdir(parents=True)
             config.write_text("# test install\n")
-            command = ["bash", str(SETUP), "--prefix", str(prefix), "--offline", "--with-tools"]
+            config.with_name("slangConfigVersion.cmake").write_text('set(PACKAGE_VERSION "10.0.0")\n')
+            command = ["bash", str(SETUP), "--prefix", str(prefix), "--slang-tag", "v10.0",
+                       "--offline", "--with-tools"]
             missing = subprocess.run(command, capture_output=True, text=True, check=False)
             self.assertNotEqual(missing.returncode, 0)
             self.assertIn("has no slang CLI", missing.stdout)
@@ -25,7 +27,7 @@ class SetupDepsTests(unittest.TestCase):
             binary.chmod(0o755)
             present = subprocess.run(command, capture_output=True, text=True, check=False)
             self.assertEqual(present.returncode, 0, present.stdout + present.stderr)
-            self.assertIn("slang already installed", present.stdout)
+            self.assertIn("slang 10.0.0 already installed", present.stdout)
 
 
 if __name__ == "__main__":

@@ -3,11 +3,13 @@
 #include <slang/ast/SemanticFacts.h>
 #include <slang/text/SourceLocation.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstddef>
 #include <map>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -37,12 +39,35 @@ struct BitRange {
     uint64_t width() const { return static_cast<uint64_t>(high - low + 1); }
 };
 
+// Both extraction and baseline comparison use inclusive ordinal ranges.
+inline void mergeBitRanges(std::vector<BitRange>& ranges) {
+    std::ranges::sort(ranges, {}, &BitRange::low);
+    size_t count = 0;
+    for (const auto& range : ranges) {
+        if (count && range.low <= ranges[count - 1].high + 1)
+            ranges[count - 1].high = std::max(ranges[count - 1].high, range.high);
+        else
+            ranges[count++] = range;
+    }
+    ranges.resize(count);
+}
+
+// A net, select or cast that drops high bits before they reach the load.
+struct Narrowing {
+    std::string net;    // the connected net as written, e.g. "top.n" or "top.bus[3:0]"
+    uint32_t width = 0; // bits that flow
+    bool cast = false;  // an explicit cast of the net, not the net itself, is this narrow
+};
+
 struct Connection {
     PortInfo source;
     PortInfo dest;
     ConnectionKind kind = ConnectionKind::Direct;
     std::optional<BitRange> sourceBits; // connected ordinal bits of source port
     std::optional<BitRange> destBits;   // connected ordinal bits of destination port
+    std::optional<Narrowing> narrowing;
+    uint32_t extendedFrom = 0; // width of a narrower expression at an input port
+    bool signExtended = false;
 };
 
 // One assignment whose positional bit correspondence could not be fully
@@ -127,12 +152,28 @@ struct SynthRisk {
     bool isError = false; // true -> ERROR severity (process-fatal); false -> WARN
 };
 
+// --trace only: which input/inout ports of one instance each of its output
+// ports can depend on, as a bit set (one bit per input) so that a wide
+// instance costs outputs x inputs bits, not that many path strings.
+struct PortDependencies {
+    struct Copy {
+        std::string input;
+        BitRange inputBits; // ordinal slice copied to the whole output
+    };
+    std::unordered_map<std::string, Copy> copies;
+    std::unordered_map<std::string, size_t> inputBit;               // input/inout port name -> bit
+    std::unordered_map<std::string, std::vector<uint64_t>> outputs; // output port name -> input bits
+    // An output that is absent is unknown: it may depend on any input.
+    static bool has(const std::vector<uint64_t>& set, size_t bit) { return set[bit / 64] >> (bit % 64) & 1; }
+};
+
 struct ConnectionGraph {
     std::vector<Connection> connections;
     size_t bitFlowGapCount = 0;
     std::map<std::string, size_t> bitFlowGapReasons;
     std::vector<BitFlowGap> bitFlowGaps;
     std::vector<PortInfo> allPorts;
+    std::unordered_map<std::string, std::vector<BitRange>> undrivenBits; // ordinal port or register input bits
     std::unordered_set<std::string> connectedPorts; // ports with non-empty expressions
     std::unordered_set<std::string> tieOffPorts;    // ports connected only to compile-time constants
     std::unordered_set<std::string> constantZeroTieOffPorts; // ports tied to an explicit constant zero
@@ -144,6 +185,9 @@ struct ConnectionGraph {
     std::vector<DeclarationCapture> instances;
     std::vector<DeclarationCapture> signals;
     std::vector<SynthRisk> synthRisks;
+    // --trace only, keyed by instance path (see PortDependencies).
+    std::unordered_map<std::string, PortDependencies> portDependencies;
+    std::map<std::string, PortInfo> undrivenCaptures; // D inputs, never combinational edges
 };
 
 } // namespace connect

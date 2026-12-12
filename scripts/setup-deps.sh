@@ -21,20 +21,45 @@ NO_MIMALLOC=0
 WITH_TOOLS=0
 JOBS="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 
+usage() {
+    sed -n '3,13p' "$0"
+}
+
+# Usage errors go to stderr with the usage text and exit 2.
+usage_error() {
+    echo "setup-deps.sh: error: $1" >&2
+    usage >&2
+    exit 2
+}
+
+# Option values must be present and must not look like another option.
+require_value() {
+    if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
+        usage_error "$1 requires a value"
+    fi
+}
+
 # --- Parse arguments ---
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --prefix)  PREFIX="$2"; shift 2 ;;
-        --slang-tag) SLANG_TAG="$2"; shift 2 ;;
+        --prefix)  require_value "$@"; PREFIX="$2"; shift 2 ;;
+        --slang-tag) require_value "$@"; SLANG_TAG="$2"; shift 2 ;;
         --offline) OFFLINE=1; shift ;;
         --no-mimalloc) NO_MIMALLOC=1; shift ;;
         --with-tools) WITH_TOOLS=1; shift ;;
         -h|--help)
-            sed -n '3,13p' "$0"
+            usage
             exit 0 ;;
-        *) echo "Unknown option: $1"; exit 1 ;;
+        *) usage_error "unknown option: $1" ;;
     esac
 done
+
+# Release tags look like v10.0; the installed slangConfigVersion.cmake says
+# 10.0.0. Other refs (branches) cannot be compared with an existing install.
+SLANG_WANT_VERSION=""
+if [[ "$SLANG_TAG" =~ ^v?([0-9]+(\.[0-9]+)*)$ ]]; then
+    SLANG_WANT_VERSION="${BASH_REMATCH[1]}"
+fi
 
 echo "=== svlens dependency setup ==="
 echo "  Install prefix : $PREFIX"
@@ -84,8 +109,49 @@ echo "  CMake version  : $CMAKE_VER"
 echo ""
 
 # --- 2. Check if slang is already installed ---
+# True when installed version $1 (e.g. 10.0.0) matches requested $2 (e.g.
+# 10.0): every component given in $2 must match, missing ones in $1 count as 0.
+slang_version_matches() {
+    local -a have want
+    local i
+    IFS=. read -r -a have <<<"$1"
+    IFS=. read -r -a want <<<"$2"
+    for i in "${!want[@]}"; do
+        if [ "$((10#${have[$i]:-0}))" -ne "$((10#${want[$i]}))" ]; then
+            return 1
+        fi
+    done
+}
+
 SLANG_CMAKE="${PREFIX}/lib/cmake/slang/slangConfig.cmake"
 if [ -f "$SLANG_CMAKE" ]; then
+    SLANG_VERSION_FILE="${PREFIX}/lib/cmake/slang/slangConfigVersion.cmake"
+    SLANG_HAVE_VERSION=""
+    if [ -f "$SLANG_VERSION_FILE" ]; then
+        SLANG_HAVE_VERSION="$(sed -n -E 's/^ *set\(PACKAGE_VERSION "([0-9][0-9.]*)"\).*/\1/p' "$SLANG_VERSION_FILE" | head -n 1)"
+    fi
+    if [ -z "$SLANG_HAVE_VERSION" ]; then
+        echo "ERROR: cannot determine the version of the existing slang at ${PREFIX}" >&2
+        echo "       (no PACKAGE_VERSION in ${SLANG_VERSION_FILE})." >&2
+        echo "Use a fresh --prefix, or reinstall slang ${SLANG_TAG} there." >&2
+        exit 1
+    fi
+    if [ -z "$SLANG_WANT_VERSION" ]; then
+        echo "ERROR: existing slang ${SLANG_HAVE_VERSION} at ${PREFIX} cannot be checked against" >&2
+        echo "       --slang-tag ${SLANG_TAG} (not a version tag such as v10.0)." >&2
+        echo "Use a fresh --prefix to build ${SLANG_TAG}; the existing install was not modified." >&2
+        exit 1
+    fi
+    if ! slang_version_matches "$SLANG_HAVE_VERSION" "$SLANG_WANT_VERSION"; then
+        echo "ERROR: existing slang at ${PREFIX} is version ${SLANG_HAVE_VERSION}, but ${SLANG_TAG} was requested." >&2
+        echo "The existing install was not modified. Use a fresh --prefix for ${SLANG_TAG}." >&2
+        if [ "$((10#${SLANG_HAVE_VERSION%%.*}))" -ge 10 ]; then
+            echo "To keep the installed slang instead, pass --slang-tag v${SLANG_HAVE_VERSION}." >&2
+        else
+            echo "svlens needs slang v10 or newer." >&2
+        fi
+        exit 1
+    fi
     if [ "$NO_MIMALLOC" -eq 1 ]; then
         SLANG_TARGETS="${PREFIX}/lib/cmake/slang/slangTargets.cmake"
         if [ ! -f "$SLANG_TARGETS" ] || grep -q 'SLANG_USE_MIMALLOC' "$SLANG_TARGETS"; then
@@ -99,7 +165,7 @@ if [ -f "$SLANG_CMAKE" ]; then
         echo "Use a fresh dedicated --prefix with --with-tools."
         exit 1
     fi
-    echo "[OK] slang already installed at ${PREFIX}"
+    echo "[OK] slang ${SLANG_HAVE_VERSION} already installed at ${PREFIX}"
     echo "     Config: ${SLANG_CMAKE}"
     echo ""
     echo "To build another allocator configuration, use a separate prefix."

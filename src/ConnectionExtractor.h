@@ -5,6 +5,7 @@
 #include <slang/ast/Statement.h>
 #include <slang/ast/symbols/MemberSymbols.h>
 
+#include <cstdlib>
 #include <string>
 #include <string_view>
 #include <optional>
@@ -21,6 +22,9 @@ public:
                         bool captureDeclarations = false);
 
     ConnectionGraph extract();
+
+    // Fill ConnectionGraph::portDependencies for --trace.
+    void setRecordPortDependencies(bool on) { recordPortDependencies_ = on; }
 
 private:
     struct ResolvedExpr {
@@ -44,26 +48,36 @@ private:
     void processChildInstance(const slang::ast::InstanceSymbol& childInst,
                               const std::string& scopePath);
 
-    void processContinuousAssign(const slang::ast::ContinuousAssignSymbol& assignSym,
+    void processContinuousAssign(const slang::ast::Expression& target, const slang::ast::Expression& value,
                                  const std::string& scopePath);
 
     void processProceduralBlock(const slang::ast::ProceduralBlockSymbol& block,
                                 const std::string& scopePath);
 
+    void processCopyLoop(const slang::ast::Statement& stmt, const slang::ast::ProceduralBlockSymbol& owner,
+                         const std::string& scopePath);
     void processProceduralStatement(const slang::ast::Statement& stmt, const slang::ast::ProceduralBlockSymbol& owner,
                                     const std::string& scopePath, bool combinational, bool exactSingleAssignment,
                                     std::vector<std::string> guardKeys = {});
 
     void resolveConnections();
+    void findUndrivenBits(const slang::ast::InstanceSymbol& top);
 
     static ResolvedExpr resolveExpr(const slang::ast::Expression* expr);
     struct WireRange {
         std::string baseKey;
         int64_t left = 0;
         int64_t right = 0;
+        uint64_t storageOffset = 0; // unpacked element offset for driver coverage only
     };
     static std::optional<WireRange> resolveWireRange(const slang::ast::Expression& expr, const std::string& scopePath,
                                                      uint32_t portWidth);
+    struct Candidate {
+        WireRange wire;
+        uint32_t offset = 0;
+        uint32_t width() const { return static_cast<uint32_t>(std::abs(wire.left - wire.right) + 1); }
+    };
+    static std::vector<Candidate> runtimeRanges(const slang::ast::Expression& expr, const std::string& scopePath);
     struct BitFlowLink {
         WireRange source;
         WireRange dest;
@@ -72,12 +86,16 @@ private:
         uint32_t width = 0;
         bool approximate = false;
         bool interesting = false; // positional flow to surface, including exact procedural copies
+        const slang::ast::Symbol* sourceSymbol = nullptr;
+        const slang::ast::Symbol* destSymbol = nullptr;
+        bool runtimeRead = false;
+        bool positionalCoverage = false; // approximate data, but each lane still requires its source
     };
     bool recordBitFlow(const slang::ast::Expression& lhs, const slang::ast::Expression& rhs,
                        const std::string& scopePath, bool approximate, bool forceInteresting = false);
     static void collectDependencyKeys(const slang::ast::Expression& expr, const std::string& scopePath,
                                       std::vector<std::string>& keys);
-    void recordAlias(const std::string& lhsKey, const std::string& rhsKey, bool approximate);
+    void recordAlias(const std::string& lhsKey, const std::string& rhsKey);
 
     // Round 39 review: fill in StyleObservation::lineNumber/columnNumber
     // from the location's source manager so JSON consumers do not need
@@ -155,6 +173,12 @@ private:
         PortInfo port;
         bool isDriver;
         ConnectionKind kind = ConnectionKind::Direct;
+        // Direct module-port connections only (0 otherwise): the connected
+        // net as written, its width, and the narrowest width between it and
+        // the port (smaller than the net's when an explicit cast narrows it).
+        std::string net;
+        uint32_t netWidth = 0;
+        uint32_t narrowestWidth = 0;
     };
     std::unordered_map<std::string, std::vector<NetBinding>> netMap_;
     struct RangeBinding {
@@ -164,9 +188,19 @@ private:
         std::string originalKey;
         std::optional<int64_t> portRight;
         ConnectionKind kind = ConnectionKind::Direct;
+        const slang::ast::Expression* actual = nullptr;
+        bool selector = false;
+        bool implicitExtension() const;
+        uint32_t width() const { return static_cast<uint32_t>(std::abs(wire.left - wire.right) + 1); }
     };
+    bool bindParts(const slang::ast::Expression& expr, const std::string& scopePath, const PortInfo& port,
+                   uint32_t offset, std::vector<RangeBinding>& bindings);
+    std::vector<std::pair<std::string, WireRange>> selectorTargets_;
     std::vector<RangeBinding> rangeBindings_;
+    std::vector<RangeBinding> captureInputs_;
     std::vector<BitFlowLink> bitFlowLinks_;
+    std::unordered_map<const slang::ast::Expression*, std::vector<WireRange>> loopWrites_;
+    std::vector<BitFlowLink> outputCopies_; // coverage only, including outputs with no assignments
 
     // Round 39 US-39B: per-module sets accumulated during visitScope.
     // registered_q_bases_: base names of _q-suffixed always_ff NB-LHS.
@@ -177,12 +211,18 @@ private:
     std::unordered_set<std::string> combinational_d_bases_;
     bool has_comb_context_ = false;
 
-    // net alias map: key -> parent key (union-find without path compression)
+    // Net alias map: key -> parent key; findCanonical compresses paths.
     std::unordered_map<std::string, std::string> netAliases_;
-    std::unordered_set<std::string> approximateAliases_;
     // Directed signal dependencies from combinational procedural assignments.
     // Unlike aliases, multiple mux inputs must not merge into one net.
     std::vector<std::pair<std::string, std::string>> proceduralDependencies_;
+
+    // --trace: output port -> input ports it can depend on, per instance
+    // already visited; an output that is absent is unknown.
+    void summarizePortDependencies(const slang::ast::InstanceSymbol& inst, const std::string& instPath);
+    bool recordPortDependencies_ = false;
+    std::unordered_map<const slang::ast::InstanceSymbol*, const PortDependencies*> portSummaries_; // in graph_
+    size_t portDependencyWork_ = 0;
 };
 
 } // namespace connect

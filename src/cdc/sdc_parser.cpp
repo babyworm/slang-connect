@@ -9,18 +9,75 @@
 
 namespace sv_cdccheck {
 
+namespace {
+
+// Selector kind of a [get_ports x] / [get_pins x] / [get_nets x] token.
+std::string selectorKind(const std::string& token) {
+    for (const char* kind : {"ports", "pins", "nets"}) {
+        if (token.starts_with(std::string("[get_") + kind))
+            return kind;
+    }
+    return {};
+}
+
+std::optional<double> parsePositiveNumber(const std::string& text) {
+    try {
+        size_t parsed = 0;
+        const double value = std::stod(text, &parsed);
+        if (parsed != text.size() || !std::isfinite(value) || value <= 0)
+            return std::nullopt;
+        return value;
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+}
+
+std::optional<int> parsePositiveInt(const std::string& text) {
+    try {
+        size_t parsed = 0;
+        const int value = std::stoi(text, &parsed);
+        if (parsed != text.size() || value <= 0)
+            return std::nullopt;
+        return value;
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+}
+
+} // namespace
+
 SdcConstraints SdcParser::parse(const std::filesystem::path& sdc_path) {
     SdcConstraints result;
-    auto lines = preprocessLines(sdc_path);
+    std::ifstream file(sdc_path, std::ios::binary);
+    if (!file.is_open()) {
+        result.error = "cannot open file";
+        return result;
+    }
+    std::stringstream content;
+    content << file.rdbuf();
+    if (file.bad()) {
+        result.error = "cannot read file";
+        return result;
+    }
 
-    for (auto& line : lines) {
-        auto tokens = tokenize(line);
+    // Commands the CDC flow does not use are reported once per name, at the
+    // first line where they appear, so a typo or a dropped constraint is visible.
+    std::vector<std::pair<std::string, std::pair<size_t, size_t>>> unsupported;
+    for (const auto& [line, command] : splitCommands(content.str())) {
+        auto tokens = tokenize(command);
         if (tokens.empty()) continue;
 
+        std::vector<std::string> problems;
         if (tokens[0] == "create_clock") {
-            result.clocks.push_back(parseCreateClock(tokens));
+            auto def = parseCreateClock(tokens, problems);
+            def.line = line;
+            if (!def.name.empty())
+                result.clocks.push_back(std::move(def));
         } else if (tokens[0] == "create_generated_clock") {
-            result.generated_clocks.push_back(parseGeneratedClock(tokens));
+            auto def = parseGeneratedClock(tokens, problems);
+            def.line = line;
+            if (!def.name.empty())
+                result.generated_clocks.push_back(std::move(def));
         } else if (tokens[0] == "set_clock_groups") {
             if (auto group = parseClockGroups(tokens))
                 result.clock_groups.push_back(*group);
@@ -33,20 +90,79 @@ SdcConstraints SdcParser::parse(const std::filesystem::path& sdc_path) {
                 result.max_delays.push_back(*maxDelay);
             else
                 ++result.skipped_max_delays;
+        } else {
+            auto it = std::find_if(unsupported.begin(), unsupported.end(),
+                                   [&](const auto& entry) { return entry.first == tokens[0]; });
+            if (it == unsupported.end())
+                unsupported.push_back({tokens[0], {line, 1}});
+            else
+                ++it->second.second;
         }
-        // Other SDC commands are silently ignored
+        for (auto& problem : problems)
+            result.warnings.push_back({line, std::move(problem)});
     }
+    for (const auto& [name, where] : unsupported) {
+        std::string message = "unsupported SDC command '" + name + "' ignored";
+        if (where.second > 1)
+            message += " (" + std::to_string(where.second) + " occurrences)";
+        result.warnings.push_back({where.first, std::move(message)});
+    }
+    std::stable_sort(result.warnings.begin(), result.warnings.end(),
+                     [](const SdcDiagnostic& a, const SdcDiagnostic& b) { return a.line < b.line; });
     return result;
 }
 
-std::vector<std::string> SdcParser::preprocessLines(const std::filesystem::path& path) {
-    std::ifstream file(path);
-    std::vector<std::string> result;
-    std::string accumulated;
+std::vector<std::pair<size_t, std::string>> SdcParser::splitCommands(const std::string& text) {
+    std::string content = text;
+    if (content.starts_with("\xEF\xBB\xBF"))
+        content.erase(0, 3); // UTF-8 BOM written by some Windows editors
 
+    std::vector<std::pair<size_t, std::string>> result;
+
+    // Split one logical line on top-level ';' (the Tcl command separator).
+    // Brackets, braces, and quotes keep their contents together.
+    auto flush = [&](const std::string& logical, size_t line) {
+        int brackets = 0;
+        int braces = 0;
+        bool quoted = false;
+        std::string current;
+        auto push = [&]() {
+            const auto first = current.find_first_not_of(" \t\r");
+            if (first != std::string::npos) {
+                const auto last = current.find_last_not_of(" \t\r");
+                result.emplace_back(line, current.substr(first, last - first + 1));
+            }
+            current.clear();
+        };
+        for (char c : logical) {
+            if (c == '"' && brackets == 0 && braces == 0)
+                quoted = !quoted;
+            else if (!quoted && c == '[')
+                ++brackets;
+            else if (!quoted && c == ']' && brackets > 0)
+                --brackets;
+            else if (!quoted && c == '{')
+                ++braces;
+            else if (!quoted && c == '}' && braces > 0)
+                --braces;
+            if (c == ';' && !quoted && brackets == 0 && braces == 0) {
+                push();
+                continue;
+            }
+            current += c;
+        }
+        push();
+    };
+
+    std::istringstream stream(content);
     std::string raw;
-    while (std::getline(file, raw)) {
-        // Strip comments (# to end of line, but not inside brackets)
+    std::string accumulated;
+    size_t accumulatedLine = 0;
+    size_t lineNumber = 0;
+    while (std::getline(stream, raw)) {
+        ++lineNumber;
+        // Strip comments (# to end of line, but not inside brackets). This
+        // also covers the Tcl end-of-line form "cmd ;# comment".
         {
             size_t comment_pos = std::string::npos;
             int brackets = 0;
@@ -62,9 +178,12 @@ std::vector<std::string> SdcParser::preprocessLines(const std::filesystem::path&
                 raw = raw.substr(0, comment_pos);
         }
 
-        // Trim trailing whitespace
-        while (!raw.empty() && std::isspace(raw.back()))
+        // Trim trailing whitespace (including CR from CRLF files)
+        while (!raw.empty() && std::isspace(static_cast<unsigned char>(raw.back())))
             raw.pop_back();
+
+        if (accumulated.empty())
+            accumulatedLine = lineNumber;
 
         // Handle backslash continuation
         if (!raw.empty() && raw.back() == '\\') {
@@ -74,21 +193,11 @@ std::vector<std::string> SdcParser::preprocessLines(const std::filesystem::path&
         }
 
         accumulated += raw;
-        if (!accumulated.empty()) {
-            // Trim leading whitespace
-            auto start = accumulated.find_first_not_of(" \t");
-            if (start != std::string::npos)
-                result.push_back(accumulated.substr(start));
-        }
+        flush(accumulated, accumulatedLine);
         accumulated.clear();
     }
-
-    if (!accumulated.empty()) {
-        auto start = accumulated.find_first_not_of(" \t");
-        if (start != std::string::npos)
-            result.push_back(accumulated.substr(start));
-    }
-
+    if (!accumulated.empty())
+        flush(accumulated, accumulatedLine);
     return result;
 }
 
@@ -105,7 +214,7 @@ std::vector<std::string> SdcParser::tokenize(const std::string& line) {
         if (c == '{') brace_depth++;
         if (c == '}' && brace_depth > 0) brace_depth--;
 
-        if (std::isspace(c) && bracket_depth == 0 && brace_depth == 0) {
+        if (std::isspace(static_cast<unsigned char>(c)) && bracket_depth == 0 && brace_depth == 0) {
             if (!current.empty()) {
                 tokens.push_back(current);
                 current.clear();
@@ -120,52 +229,70 @@ std::vector<std::string> SdcParser::tokenize(const std::string& line) {
     return tokens;
 }
 
-SdcClockDef SdcParser::parseCreateClock(const std::vector<std::string>& tokens) {
+SdcClockDef SdcParser::parseCreateClock(const std::vector<std::string>& tokens, std::vector<std::string>& problems) {
     SdcClockDef def;
+    bool periodGiven = false;
     for (size_t i = 1; i < tokens.size(); i++) {
         if (tokens[i] == "-name" && i + 1 < tokens.size()) {
             def.name = tokens[++i];
-        } else if (tokens[i] == "-period" && i + 1 < tokens.size()) {
-            ++i;
-            try {
-                def.period = std::stod(tokens[i]);
-            } catch (const std::exception&) {
-                // Skip malformed period value
+        } else if (tokens[i] == "-period") {
+            periodGiven = true;
+            if (i + 1 >= tokens.size()) {
+                problems.push_back("create_clock -period has no value");
+                break;
             }
-        } else if (tokens[i].starts_with("[get_ports") || tokens[i].starts_with("[get_pins")) {
+            const auto& value = tokens[++i];
+            def.period = parsePositiveNumber(value);
+            if (!def.period)
+                problems.push_back("create_clock -period '" + value + "' is not a positive number");
+        } else if (tokens[i] == "-waveform" || tokens[i] == "-comment") {
+            ++i; // value not used by CDC analysis
+        } else if (!selectorKind(tokens[i]).empty()) {
+            def.target_kind = selectorKind(tokens[i]);
             def.target = extractTarget(tokens[i]);
         }
     }
+    // SDC names a clock after its first source object when -name is omitted.
+    if (def.name.empty())
+        def.name = def.target;
+    if (def.name.empty())
+        problems.push_back("create_clock has neither -name nor a source object; ignored");
+    else if (!periodGiven)
+        problems.push_back("create_clock '" + def.name + "' has no -period");
     return def;
 }
 
-SdcGeneratedClockDef SdcParser::parseGeneratedClock(const std::vector<std::string>& tokens) {
+SdcGeneratedClockDef SdcParser::parseGeneratedClock(const std::vector<std::string>& tokens,
+                                                    std::vector<std::string>& problems) {
     SdcGeneratedClockDef def;
     for (size_t i = 1; i < tokens.size(); i++) {
         if (tokens[i] == "-name" && i + 1 < tokens.size()) {
             def.name = tokens[++i];
         } else if (tokens[i] == "-source" && i + 1 < tokens.size()) {
             def.source_clock = extractTarget(tokens[++i]);
-        } else if (tokens[i] == "-divide_by" && i + 1 < tokens.size()) {
-            ++i;
-            try {
-                def.divide_by = std::stoi(tokens[i]);
-            } catch (const std::exception&) {
-                // Skip malformed divide_by value
-            }
-        } else if (tokens[i] == "-multiply_by" && i + 1 < tokens.size()) {
-            ++i;
-            try {
-                def.multiply_by = std::stoi(tokens[i]);
-            } catch (const std::exception&) {
-                // Skip malformed multiply_by value
-            }
+        } else if ((tokens[i] == "-divide_by" || tokens[i] == "-multiply_by") && i + 1 < tokens.size()) {
+            const std::string option = tokens[i];
+            const auto& value = tokens[++i];
+            if (const auto ratio = parsePositiveInt(value))
+                (option == "-divide_by" ? def.divide_by : def.multiply_by) = *ratio;
+            else
+                problems.push_back("create_generated_clock " + option + " '" + value + "' is not a positive integer");
         } else if (tokens[i] == "-invert") {
             def.invert = true;
+        } else if (tokens[i] == "-master_clock" || tokens[i] == "-edges" || tokens[i] == "-edge_shift" ||
+                   tokens[i] == "-duty_cycle" || tokens[i] == "-comment") {
+            ++i; // value not used by CDC analysis
         } else if (tokens[i].starts_with("[get_")) {
+            def.target_kind = selectorKind(tokens[i]);
             def.target = extractTarget(tokens[i]);
         }
     }
+    if (def.name.empty())
+        def.name = def.target;
+    if (def.name.empty())
+        problems.push_back("create_generated_clock has neither -name nor a source object; ignored");
+    else if (def.source_clock.empty())
+        problems.push_back("create_generated_clock '" + def.name + "' has no -source");
     return def;
 }
 
@@ -204,7 +331,7 @@ std::string SdcParser::extractTarget(const std::string& tcl_expr) {
     // [get_ports sys_clk] → "sys_clk"
     // [get_clocks {sys_clk}] → "sys_clk" (one braced name only)
     // [get_pins u_div/clk_out] → "u_div/clk_out"
-    static std::regex re(R"(\[get_(?:ports|pins|clocks)\s+(\S+)\])");
+    static std::regex re(R"(\[get_(?:ports|pins|nets|clocks)\s+(\S+)\])");
     std::smatch match;
     if (std::regex_search(tcl_expr, match, re)) {
         std::string target = match[1].str();

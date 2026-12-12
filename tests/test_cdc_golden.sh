@@ -51,10 +51,18 @@ check_fixture() {
         done < "$flags_file"
     fi
 
+    # Optional "expected_sva_ids": [...] also emits SVA, see below.
+    local sva="$out/cdc_assertions.sva"
+    local -a sva_args=()
+    if grep -q '"expected_sva_ids"' "$golden"; then
+        sva_args=(--emit-sva "$sva")
+    fi
+
     set +e
     "$BINARY" cdc --top "$top" "$sv" \
         ${sdc_args[@]+"${sdc_args[@]}"} \
         ${extra_flags[@]+"${extra_flags[@]}"} \
+        ${sva_args[@]+"${sva_args[@]}"} \
         --format json -o "$out" >/dev/null 2>&1
     local exit_code=$?
     set -e
@@ -82,6 +90,63 @@ check_fixture() {
     if [ "$actual_crossings" -ne "$expected_crossings" ]; then
         echo "FAIL: ${name} expected crossings ${expected_crossings}, got ${actual_crossings}"
         exit 1
+    fi
+
+    # Optional "expected_sync_types": [...] lists every crossing's sync_type
+    # in report order, so a label change is a deliberate golden update.
+    local expected_types
+    local actual_types
+    expected_types="$(grep -o '"expected_sync_types":[[:space:]]*\[[^]]*\]' "$golden" |
+        grep -o '"[a-z_]*"' | tail -n +2 | tr -d '"' | tr '\n' ' ' || true)"
+    if [ -n "$expected_types" ]; then
+        actual_types="$(grep -o '"sync_type": "[a-z_]*"' "$out/cdc_report.json" |
+            sed 's/.*: "//; s/"$//' | tr '\n' ' ' || true)"
+        if [ "$actual_types" != "$expected_types" ]; then
+            echo "FAIL: ${name} expected sync_type(s) '${expected_types}', got '${actual_types}'"
+            exit 1
+        fi
+    fi
+
+    # Optional "expected_sync_stages": [...] lists sync_stages in report
+    # order, for the crossings that carry one (flop chains and the patterns
+    # built on them).
+    local expected_stages
+    local actual_stages
+    expected_stages="$(grep -o '"expected_sync_stages":[[:space:]]*\[[^]]*\]' "$golden" |
+        sed 's/.*\[//; s/\]//' | tr -d ' ' | tr ',' ' ' || true)"
+    if [ -n "$expected_stages" ]; then
+        actual_stages="$(grep -o '"sync_stages": [0-9]*' "$out/cdc_report.json" |
+            sed 's/.*: //' | tr '\n' ' ' | sed 's/ $//' || true)"
+        if [ "$actual_stages" != "$expected_stages" ]; then
+            echo "FAIL: ${name} expected sync_stages '${expected_stages}', got '${actual_stages}'"
+            exit 1
+        fi
+    fi
+
+    # Optional "expected_sva_ids": [...] lists every crossing's single
+    # sva_assertion_id in report order (the run adds --emit-sva), and
+    # "expected_sva_text": [...] lines that must appear in the SVA file.
+    # Values hold no double quotes.
+    if [ ${#sva_args[@]} -gt 0 ]; then
+        local expected_ids
+        local actual_ids
+        expected_ids="$(grep -o '"expected_sva_ids":[[:space:]]*\[[^]]*\]' "$golden" |
+            grep -o '"[^"]*"' | tail -n +2 | tr -d '"' | tr '\n' ' ' || true)"
+        actual_ids="$(grep -o '"sva_assertion_id": "[^"]*"' "$out/cdc_report.json" |
+            sed 's/.*: "//; s/"$//' | tr '\n' ' ' || true)"
+        if [ "$actual_ids" != "$expected_ids" ]; then
+            echo "FAIL: ${name} expected sva_assertion_id(s) '${expected_ids}', got '${actual_ids}'"
+            exit 1
+        fi
+        local text
+        while IFS= read -r text; do
+            [ -z "$text" ] && continue
+            if ! grep -qF -- "$text" "$sva"; then
+                echo "FAIL: ${name} SVA lacks '${text}'"
+                exit 1
+            fi
+        done < <(grep -o '"expected_sva_text":[[:space:]]*\[[^]]*\]' "$golden" |
+            grep -o '"[^"]*"' | tail -n +2 | tr -d '"' || true)
     fi
 
     echo "PASS: ${name}"
@@ -139,5 +204,27 @@ check_fixture "49_gen_label_digit_medial" "gen_label_digit_medial"
 check_fixture "50_multi_pattern_async_fifo" "multi_pattern_async_fifo"
 check_fixture "51_gated_clock_low_sev" "gated_clock_low_sev"
 check_fixture "52_neg_gen_label_digit_medial_same_domain" "neg_gen_label_digit_medial_same_domain"
+check_fixture "53_neg_unused_module_flops" "unused_module_flops"
+check_fixture "54_shift_sync_tail_flop" "shift_sync_tail_flop"
+check_fixture "55_neg_deserializer_stage_count" "neg_deserializer_stage_count"
+check_fixture "56_neg_enabled_reg_after_sync" "neg_enabled_reg_after_sync"
+check_fixture "57_sync_clear_tail_sva" "sync_clear_tail_sva"
+check_fixture "58_sync_clear_unstated_sva" "sync_clear_unstated_sva"
+check_fixture "59_shared_sync_reset_sva" "shared_sync_reset_sva"
+check_fixture "60_neg_last_write_override" "last_write_override"
+check_fixture "61_case_loop_sync_chain" "case_loop_sync_chain"
+check_fixture "62_case_loop_missing_sync" "case_loop_missing_sync"
+check_fixture "63_xor_uart_capture" "xor_uart_capture"
+check_fixture "64_xor_boundary_logic" "xor_boundary_logic"
+check_fixture "65_xor_comb_unsynced" "xor_comb_unsynced"
+check_fixture "66_xor_port_expr_sync" "xor_port_expr_sync"
+check_fixture "67_neg_struct_member_override" "struct_member_override"
+check_fixture "68_neg_bus_slice_domains" "bus_slice_domains"
+check_fixture "69_bus_slice_sync" "bus_slice_sync"
+check_fixture "70_xor_comb_netdecl_func" "xor_comb_netdecl_func"
+check_fixture "71_neg_generate_scope_nets" "generate_scope_nets"
+check_fixture "72_neg_generate_loop_same_names" "generate_loop_same_names"
+check_fixture "73_generate_loop_same_names_xdom" "generate_loop_same_names_xdom"
+check_fixture "74_generate_written_var_xdom" "generate_written_var_xdom"
 
 echo "=== All CDC golden tests passed ==="

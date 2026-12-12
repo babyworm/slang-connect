@@ -7,7 +7,7 @@ inline constexpr const char* HTML_TEMPLATE = R"HTMLTPL(<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>sv-conncheck: {{TOP_MODULE}}</title>
+<title>svlens conn: {{TOP_MODULE}}</title>
 <script>
 window.vis = (function() {
   function clone(item) {
@@ -480,7 +480,7 @@ body { font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; background
 
 <!-- Header -->
 <div id="header">
-  <h1>sv-conncheck</h1>
+  <h1>svlens conn</h1>
   <span class="top-name">{{TOP_MODULE}}</span>
   <span id="badges"></span>
 </div>

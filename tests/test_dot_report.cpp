@@ -190,7 +190,7 @@ TEST_CASE("DotReport: multiple connections between same instances are grouped") 
     // Verify grouping: count edges from u_cpu -> u_bus (should be exactly 1)
     size_t edgeCount = 0;
     size_t pos = 0;
-    std::string edgePattern = "u_cpu -> u_bus";
+    std::string edgePattern = "\"u_cpu\" -> \"u_bus\"";
     while ((pos = dot.find(edgePattern, pos)) != std::string::npos) {
         edgeCount++;
         pos += edgePattern.size();
@@ -249,8 +249,49 @@ TEST_CASE("DotReport: self-connection same instance") {
     // Should still produce valid DOT (self-edge)
     CHECK_THAT(dot, ContainsSubstring("digraph"));
     CHECK_THAT(dot, ContainsSubstring("u_loop"));
-    // Self-edge: u_loop -> u_loop
-    CHECK_THAT(dot, ContainsSubstring("u_loop -> u_loop"));
+    // Self-edge: "u_loop" -> "u_loop" (node IDs are always quoted)
+    CHECK_THAT(dot, ContainsSubstring("\"u_loop\" -> \"u_loop\""));
+}
+
+TEST_CASE("DotReport: generate-scope instance IDs are quoted DOT IDs", "[dot][conn-11]") {
+    // An unquoted ID such as g_lane[0]_u_r is invalid DOT: '[' starts an
+    // attribute list. Every node and edge endpoint must be a quoted ID.
+    ReportData data;
+    data.topModule = "top";
+
+    PortInfo src;
+    src.instancePath = "top.u_a";
+    src.portName = "o_x";
+    src.direction = ArgumentDirection::Out;
+    src.width = 1;
+    PortInfo dst;
+    dst.instancePath = "top.g_lane[0].u_sink";
+    dst.portName = "i_x";
+    dst.direction = ArgumentDirection::In;
+    dst.width = 1;
+    data.graph.connections.push_back({src, dst});
+
+    std::ostringstream out;
+    DotReportGenerator gen;
+    gen.generate(data, out);
+    auto dot = out.str();
+
+    CHECK_THAT(dot, ContainsSubstring("    \"g_lane[0].u_sink\" [label=\"g_lane[0].u_sink\"];"));
+    CHECK_THAT(dot, ContainsSubstring("    \"u_a\" -> \"g_lane[0].u_sink\" [label="));
+    CHECK(dot.find("    g_lane") == std::string::npos);
+}
+
+TEST_CASE("DotReport: grouped edge labels use real DOT line breaks", "[dot][conn-11]") {
+    // Labels must contain the DOT escape \n (one backslash), not an
+    // escaped backslash (\\n) that Graphviz renders as a literal "\n".
+    auto data = makeMultiConnectionData();
+    std::ostringstream out;
+    DotReportGenerator gen;
+    gen.generate(data, out);
+    auto dot = out.str();
+
+    CHECK_THAT(dot, ContainsSubstring("label=\"o_data [32]\\no_addr [32]\""));
+    CHECK(dot.find("\\\\n") == std::string::npos);
 }
 
 TEST_CASE("DotReport: single module with ports but no connections") {

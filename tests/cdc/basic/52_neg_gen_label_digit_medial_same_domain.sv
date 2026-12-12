@@ -1,9 +1,8 @@
 // Test 52 (paired NEGATIVE for fixture 49): same hierarchical
 // reference into a digit-medial-underscore generate label
 // (`gen_2stage[1].q_inner`), but parent and submodule share the
-// same physical clock. After clock unification + the suffix-scan
-// fallback for label-name format mismatch, both FFs end up in the
-// same domain — there must be NO CDC crossing reported.
+// same physical clock. After clock unification both FFs end up in
+// the same domain — there must be NO CDC crossing reported.
 //
 // Architect Round 11 recommendation: every fixture exercising a
 // detection-rule corner should have a paired negative to prove the

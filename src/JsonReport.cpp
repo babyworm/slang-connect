@@ -1,6 +1,6 @@
 #include "JsonReport.h"
+#include "CommonCli.h"
 #include <slang/text/SourceManager.h>
-#include <filesystem>
 #include <fmt/format.h>
 #include <string>
 #include <unordered_map>
@@ -38,13 +38,251 @@ std::string portRange(const PortInfo& p) {
     return fmt::format("{}[{}:0]", p.fullPath(), p.width - 1);
 }
 
+struct IssueLocation {
+    std::string file;
+    uint32_t line = 0;
+    uint32_t column = 0;
+};
+
+// File/line/column for an issue. A file is paired with a line only when
+// the line belongs to that file: text-anchored findings carry their own
+// file; otherwise the port location supplies the file, and an explicit
+// issue line is trusted with it only if it is that location's line (an
+// explicit line can come from a different syntax node).
+IssueLocation locate(const Issue& issue, const ReportData& data) {
+    IssueLocation loc{{}, issue.lineNumber, issue.columnNumber};
+    if (!issue.file.empty()) {
+        loc.file = commoncli::reportPath(issue.file);
+        return loc;
+    }
+    if (!data.sourceManager || !issue.port.location.valid())
+        return loc;
+    const auto& manager = *data.sourceManager;
+    const auto portLine = static_cast<uint32_t>(manager.getLineNumber(issue.port.location));
+    if (issue.lineNumber != 0 && issue.lineNumber != portLine)
+        return loc;
+    const std::string filename(manager.getFileName(issue.port.location));
+    if (!filename.empty())
+        loc.file = commoncli::reportPath(filename);
+    if (loc.line == 0)
+        loc.line = portLine;
+    if (loc.column == 0)
+        loc.column = static_cast<uint32_t>(manager.getColumnNumber(issue.port.location));
+    return loc;
+}
+
+void writeWaiver(std::ostream& out, const WaiverRef& w) {
+    out << "{";
+    out << fmt::format("\"kind\": \"{}\"", escapeJson(w.kind));
+    out << fmt::format(", \"file\": \"{}\"", escapeJson(commoncli::reportPath(w.file)));
+    if (w.line)
+        out << fmt::format(", \"line\": {}", w.line);
+    if (w.index)
+        out << fmt::format(", \"index\": {}", w.index);
+    if (!w.id.empty())
+        out << fmt::format(", \"id\": \"{}\"", escapeJson(w.id));
+    out << fmt::format(", \"type\": \"{}\"", escapeJson(w.type));
+    out << fmt::format(", \"match\": \"{}\"", escapeJson(w.match));
+    out << fmt::format(", \"reason\": \"{}\"", escapeJson(w.reason));
+    if (!w.owner.empty())
+        out << fmt::format(", \"owner\": \"{}\"", escapeJson(w.owner));
+    if (!w.date.empty())
+        out << fmt::format(", \"date\": \"{}\"", escapeJson(w.date));
+    out << "}";
+}
+
+std::vector<BitRange> undrivenBits(const Issue& issue, const ReportData& data) {
+    if (issue.type != Issue::Type::UNDRIVEN_INPUT)
+        return {};
+    const auto it = data.graph.undrivenBits.find(issue.subject());
+    if (it != data.graph.undrivenBits.end())
+        return it->second;
+    if (issue.port.width)
+        return {{0, issue.port.width - 1}};
+    return {};
+}
+
+void writeUndrivenBits(std::ostream& out, const std::vector<BitRange>& bits) {
+    out << "\"undriven_bits\": [";
+    for (size_t i = 0; i < bits.size(); ++i)
+        out << (i ? ", " : "") << fmt::format("{{\"low\": {}, \"high\": {}}}", bits[i].low, bits[i].high);
+    out << "]";
+}
+
+void writeIssue(std::ostream& out, const Issue& issue, const ReportData& data) {
+    out << "    {\n";
+    out << fmt::format("      \"type\": \"{}\",\n", Issue::typeToString(issue.type));
+    out << fmt::format("      \"severity\": \"{}\",\n", Issue::severityToString(issue.severity));
+    if (!issue.ruleId.empty())
+        out << fmt::format("      \"rule_id\": \"{}\",\n", escapeJson(issue.ruleId));
+    out << fmt::format("      \"port\": \"{}\",\n", escapeJson(issue.subject()));
+
+    if (const auto bits = undrivenBits(issue, data); !bits.empty()) {
+        out << "      ";
+        writeUndrivenBits(out, bits);
+        out << ",\n";
+    }
+
+    if (issue.connection.has_value()) {
+        const auto& conn = issue.connection.value();
+        out << "      \"source\": {\n";
+        out << fmt::format("        \"instance\": \"{}\",\n", escapeJson(conn.source.instancePath));
+        out << fmt::format("        \"port\": \"{}\",\n", escapeJson(conn.source.portName));
+        out << fmt::format("        \"width\": {}\n", conn.source.width);
+        out << "      },\n";
+        out << "      \"dest\": {\n";
+        out << fmt::format("        \"instance\": \"{}\",\n", escapeJson(conn.dest.instancePath));
+        out << fmt::format("        \"port\": \"{}\",\n", escapeJson(conn.dest.portName));
+        out << fmt::format("        \"width\": {}\n", conn.dest.width);
+        out << "      },\n";
+    }
+
+    out << fmt::format("      \"detail\": \"{}\"", escapeJson(issue.detail));
+    const auto loc = locate(issue, data);
+    if (!loc.file.empty())
+        out << fmt::format(",\n      \"file\": \"{}\"", escapeJson(loc.file));
+    if (loc.line != 0)
+        out << fmt::format(",\n      \"line\": {}", loc.line);
+    if (loc.column != 0)
+        out << fmt::format(",\n      \"column\": {}", loc.column);
+
+    if (issue.waiver) {
+        out << ",\n      \"waived\": true";
+        out << ",\n      \"waiver\": ";
+        writeWaiver(out, *issue.waiver);
+    }
+    out << "\n    }";
+}
+
+void writeIssueArray(std::ostream& out, const char* name, const std::vector<Issue>& issues, const ReportData& data) {
+    out << fmt::format("  \"{}\": [\n", name);
+    for (size_t i = 0; i < issues.size(); ++i) {
+        writeIssue(out, issues[i], data);
+        if (i + 1 < issues.size())
+            out << ",";
+        out << "\n";
+    }
+    out << "  ],\n";
+}
+
+void writeDiffConnections(std::ostream& out, const char* name, const std::vector<DiffConnection>& connections,
+                          bool last = false) {
+    out << fmt::format("    \"{}\": [", name);
+    for (size_t i = 0; i < connections.size(); ++i) {
+        const auto& c = connections[i];
+        out << (i ? ",\n      " : "\n      ");
+        out << fmt::format("{{\"source\": \"{}\", \"dest\": \"{}\", \"status\": \"{}\"}}", escapeJson(c.source),
+                           escapeJson(c.dest), escapeJson(c.status));
+    }
+    out << (connections.empty() ? "]" : "\n    ]") << (last ? "\n" : ",\n");
+}
+
+void writeDiffIssues(std::ostream& out, const char* name, const std::vector<DiffIssue>& issues, bool last) {
+    out << fmt::format("    \"{}\": [", name);
+    for (size_t i = 0; i < issues.size(); ++i) {
+        const auto& d = issues[i];
+        out << (i ? ",\n      " : "\n      ");
+        out << fmt::format("{{\"type\": \"{}\", \"severity\": \"{}\"", escapeJson(d.type), escapeJson(d.severity));
+        if (!d.ruleId.empty())
+            out << fmt::format(", \"rule_id\": \"{}\"", escapeJson(d.ruleId));
+        out << fmt::format(", \"port\": \"{}\"", escapeJson(d.port));
+        if (!d.undrivenBits.empty()) {
+            out << ", ";
+            writeUndrivenBits(out, d.undrivenBits);
+        }
+        if (!d.source.empty())
+            out << fmt::format(", \"source\": \"{}\"", escapeJson(d.source));
+        if (!d.dest.empty())
+            out << fmt::format(", \"dest\": \"{}\"", escapeJson(d.dest));
+        out << fmt::format(", \"detail\": \"{}\"", escapeJson(d.detail));
+        if (!d.file.empty())
+            out << fmt::format(", \"file\": \"{}\"", escapeJson(d.file));
+        if (d.line)
+            out << fmt::format(", \"line\": {}", d.line);
+        out << "}";
+    }
+    out << (issues.empty() ? "]" : "\n    ]") << (last ? "\n" : ",\n");
+}
+
+void writeDiff(std::ostream& out, const ReportData::Diff& diff) {
+    const auto& r = diff.result;
+    out << "  \"diff\": {\n";
+    out << fmt::format("    \"baseline\": \"{}\",\n", escapeJson(diff.baselinePath));
+    out << "    \"counts\": {";
+    out << fmt::format("\"connections_added\": {}, \"connections_removed\": {}, \"connections_changed\": {}, "
+                       "\"issues_added\": {}, \"issues_resolved\": {}",
+                       r.added.size(), r.removed.size(), r.changed.size(), r.issuesAdded.size(),
+                       r.issuesResolved.size());
+    out << "},\n";
+    writeDiffConnections(out, "connections_added", r.added);
+    writeDiffConnections(out, "connections_removed", r.removed);
+    out << "    \"connections_changed\": [";
+    for (size_t i = 0; i < r.changed.size(); ++i) {
+        const auto& c = r.changed[i];
+        out << (i ? ",\n      " : "\n      ");
+        out << fmt::format("{{\"source\": \"{}\", \"dest\": \"{}\", \"old_status\": \"{}\", \"new_status\": \"{}\", "
+                           "\"old_widths\": \"{}\", \"new_widths\": \"{}\"}}",
+                           escapeJson(c.source), escapeJson(c.dest), escapeJson(c.oldStatus), escapeJson(c.newStatus),
+                           escapeJson(c.oldWidths), escapeJson(c.newWidths));
+    }
+    out << (r.changed.empty() ? "],\n" : "\n    ],\n");
+    writeDiffIssues(out, "issues_added", r.issuesAdded, false);
+    writeDiffIssues(out, "issues_resolved", r.issuesResolved, true);
+    out << "  }\n";
+}
+
 } // anonymous namespace
+
+std::unordered_map<std::string, std::string> connectionStatusMap(const std::vector<Issue>& active) {
+    std::unordered_map<std::string, std::string> statusMap;
+    for (const auto& issue : active) {
+        if (issue.connection.has_value()) {
+            const auto& ic = issue.connection.value();
+            statusMap.emplace(ic.source.fullPath() + "|" + ic.dest.fullPath(),
+                              Issue::typeToString(issue.type)); // first-hit wins
+        }
+    }
+    return statusMap;
+}
+
+DiffInput diffInputFromReport(const ReportData& data) {
+    DiffInput input;
+    const auto statusMap = connectionStatusMap(data.active);
+    auto bits = [](const std::optional<BitRange>& range) {
+        return range ? fmt::format("{}:{}", range->high, range->low) : std::string();
+    };
+    for (const auto& conn : data.graph.connections) {
+        auto it = statusMap.find(conn.source.fullPath() + "|" + conn.dest.fullPath());
+        input.connections.push_back(diffConnection(portRange(conn.source), portRange(conn.dest),
+                                                   it != statusMap.end() ? it->second : "OK", bits(conn.sourceBits),
+                                                   bits(conn.destBits)));
+    }
+    for (const auto& issue : data.active) {
+        DiffIssue d;
+        d.type = Issue::typeToString(issue.type);
+        d.severity = Issue::severityToString(issue.severity);
+        d.ruleId = issue.ruleId;
+        d.port = issue.subject();
+        if (issue.connection) {
+            d.source = issue.connection->source.fullPath();
+            d.dest = issue.connection->dest.fullPath();
+        }
+        d.detail = issue.detail;
+        d.undrivenBits = undrivenBits(issue, data);
+        const auto loc = locate(issue, data);
+        d.file = loc.file;
+        d.line = loc.line;
+        input.issues.push_back(std::move(d));
+    }
+    return input;
+}
 
 void JsonReportGenerator::generate(const ReportData& data, std::ostream& out) const {
     int totalConnections = static_cast<int>(data.graph.connections.size());
 
     out << "{\n";
-    out << fmt::format("  \"version\": \"1.0\",\n");
+    out << fmt::format("  \"version\": \"{}\",\n", kConnectReportVersion);
+    out << fmt::format("  \"tool_version\": \"{}\",\n", SVLENS_VERSION);
     out << fmt::format("  \"top\": \"{}\",\n", escapeJson(data.topModule));
 
     // Summary
@@ -65,64 +303,16 @@ void JsonReportGenerator::generate(const ReportData& data, std::ostream& out) co
     out << fmt::format("    \"waived\": {}\n", static_cast<int>(data.waived.size()));
     out << "  },\n";
 
-    // Issues
-    out << "  \"issues\": [\n";
-    for (size_t i = 0; i < data.active.size(); ++i) {
-        const auto& issue = data.active[i];
-        out << "    {\n";
-        out << fmt::format("      \"type\": \"{}\",\n", Issue::typeToString(issue.type));
-        out << fmt::format("      \"severity\": \"{}\",\n", Issue::severityToString(issue.severity));
-        if (!issue.ruleId.empty())
-            out << fmt::format("      \"rule_id\": \"{}\",\n", escapeJson(issue.ruleId));
-        out << fmt::format("      \"port\": \"{}\",\n", escapeJson(issue.port.fullPath()));
-
-        if (issue.connection.has_value()) {
-            const auto& conn = issue.connection.value();
-            out << "      \"source\": {\n";
-            out << fmt::format("        \"instance\": \"{}\",\n", escapeJson(conn.source.instancePath));
-            out << fmt::format("        \"port\": \"{}\",\n", escapeJson(conn.source.portName));
-            out << fmt::format("        \"width\": {}\n", conn.source.width);
-            out << "      },\n";
-            out << "      \"dest\": {\n";
-            out << fmt::format("        \"instance\": \"{}\",\n", escapeJson(conn.dest.instancePath));
-            out << fmt::format("        \"port\": \"{}\",\n", escapeJson(conn.dest.portName));
-            out << fmt::format("        \"width\": {}\n", conn.dest.width);
-            out << "      },\n";
-        }
-
-        out << fmt::format("      \"detail\": \"{}\"", escapeJson(issue.detail));
-        uint32_t line = issue.lineNumber;
-        uint32_t column = issue.columnNumber;
-        // An explicit issue line can originate from a different syntax node;
-        // do not pair it with the port declaration's filename.
-        if (data.sourceManager && issue.port.location.valid() && issue.lineNumber == 0) {
-            const auto& manager = *data.sourceManager;
-            const std::string filename(manager.getFileName(issue.port.location));
-            if (!filename.empty()) {
-                namespace fs = std::filesystem;
-                std::error_code ec;
-                const auto relative = fs::relative(filename, fs::current_path(), ec);
-                const auto path = !ec && !relative.empty() ? relative.generic_string() : filename;
-                out << fmt::format(",\n      \"file\": \"{}\"", escapeJson(path));
-            }
-            if (line == 0)
-                line = static_cast<uint32_t>(manager.getLineNumber(issue.port.location));
-            if (column == 0)
-                column = static_cast<uint32_t>(manager.getColumnNumber(issue.port.location));
-        }
-        // Emit explicit line/column when the upstream observation
-        // carries them, so JSON consumers can jump to source without
-        // regex-parsing the detail string.
-        if (line != 0)
-            out << fmt::format(",\n      \"line\": {}", line);
-        if (column != 0)
-            out << fmt::format(",\n      \"column\": {}", column);
-        out << "\n";
-        out << "    }";
-        if (i + 1 < data.active.size()) out << ",";
-        out << "\n";
+    // Issues: active ones count toward the summary and exit code; waived
+    // ones are kept with their waiver provenance for re-review.
+    writeIssueArray(out, "issues", data.active, data);
+    writeIssueArray(out, "waived_issues", data.waived, data);
+    out << "  \"unused_waivers\": [";
+    for (size_t i = 0; i < data.unusedWaivers.size(); ++i) {
+        out << (i ? ",\n    " : "\n    ");
+        writeWaiver(out, data.unusedWaivers[i]);
     }
-    out << "  ],\n";
+    out << (data.unusedWaivers.empty() ? "],\n" : "\n  ],\n");
 
     // Analysis (optional)
     if (data.analysis.has_value()) {
@@ -172,7 +362,7 @@ void JsonReportGenerator::generate(const ReportData& data, std::ostream& out) co
             out << "      {\n";
             out << fmt::format("        \"level\": \"{}\",\n", RiskItem::levelToString(r.level));
             out << fmt::format("        \"type\": \"{}\",\n", Issue::typeToString(r.issue.type));
-            out << fmt::format("        \"port\": \"{}\",\n", escapeJson(r.issue.port.fullPath()));
+            out << fmt::format("        \"port\": \"{}\",\n", escapeJson(r.issue.subject()));
             out << fmt::format("        \"reason\": \"{}\"\n", escapeJson(r.reason));
             out << "      }";
             if (i + 1 < analysis.risks.size()) out << ",";
@@ -184,14 +374,7 @@ void JsonReportGenerator::generate(const ReportData& data, std::ostream& out) co
     }
 
     // Build issue status lookup: O(I) build, O(1) per connection
-    std::unordered_map<std::string, std::string> issueStatusMap;
-    for (const auto& issue : data.active) {
-        if (issue.connection.has_value()) {
-            const auto& ic = issue.connection.value();
-            auto key = ic.source.fullPath() + "|" + ic.dest.fullPath();
-            issueStatusMap.emplace(key, Issue::typeToString(issue.type)); // first-hit wins
-        }
-    }
+    const auto issueStatusMap = connectionStatusMap(data.active);
 
     // Connections
     out << "  \"connections\": [\n";
@@ -213,6 +396,9 @@ void JsonReportGenerator::generate(const ReportData& data, std::ostream& out) co
         if (conn.destBits)
             out << fmt::format("      \"dest_bits\": {{\"low\": {}, \"high\": {}}},\n", conn.destBits->low,
                                conn.destBits->high);
+        if (const auto& narrowing = conn.narrowing)
+            out << fmt::format("      \"narrowing\": {{\"net\": \"{}\", \"width\": {}, \"cast\": {}}},\n",
+                               escapeJson(narrowing->net), narrowing->width, narrowing->cast);
         out << fmt::format("      \"status\": \"{}\"\n", escapeJson(status));
         out << "    }";
         if (i + 1 < data.graph.connections.size()) out << ",";
@@ -230,13 +416,8 @@ void JsonReportGenerator::generate(const ReportData& data, std::ostream& out) co
         if (data.sourceManager && gap.location.valid()) {
             const auto& manager = *data.sourceManager;
             const std::string filename(manager.getFileName(gap.location));
-            if (!filename.empty()) {
-                namespace fs = std::filesystem;
-                std::error_code ec;
-                const auto relative = fs::relative(filename, fs::current_path(), ec);
-                const auto path = !ec && !relative.empty() ? relative.generic_string() : filename;
-                out << fmt::format(",\n      \"file\": \"{}\"", escapeJson(path));
-            }
+            if (!filename.empty())
+                out << fmt::format(",\n      \"file\": \"{}\"", escapeJson(commoncli::reportPath(filename)));
             out << fmt::format(",\n      \"line\": {}", manager.getLineNumber(gap.location));
         }
         out << "\n    }";
@@ -244,7 +425,9 @@ void JsonReportGenerator::generate(const ReportData& data, std::ostream& out) co
             out << ",";
         out << "\n";
     }
-    out << "  ]\n";
+    out << (data.diff ? "  ],\n" : "  ]\n");
+    if (data.diff)
+        writeDiff(out, *data.diff);
     out << "}\n";
 }
 

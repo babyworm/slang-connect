@@ -525,3 +525,23 @@ TEST_CASE("AnalysisEngine module with multiple issue types — health score acco
     CHECK(result.moduleHealth[0].infoCount == 1);
     CHECK_THAT(result.moduleHealth[0].score, Catch::Matchers::WithinAbs(0.65, 0.001));
 }
+
+TEST_CASE("AnalysisEngine: source-text findings do not create module health rows", "[AnalysisEngine][conn-12]") {
+    // A line-length finding in rtl/top/soc_top.sv used to become a module
+    // named "sv" (the text after the last '.' of the file path).
+    auto data = makeAnalysisTestData();
+    Issue lineTooLong;
+    lineTooLong.type = Issue::Type::CONVENTION;
+    lineTooLong.severity = Issue::Severity::INFO;
+    lineTooLong.file = "rtl/top/soc_top.sv";
+    lineTooLong.lineNumber = 11;
+    lineTooLong.detail = "line exceeds 100 characters";
+    data.active.push_back(lineTooLong);
+
+    auto result = AnalysisEngine().analyze(data);
+    REQUIRE(result.moduleHealth.size() == 3);
+    for (const auto& module : result.moduleHealth) {
+        CHECK(module.shortName != "sv");
+        CHECK_FALSE(module.instancePath.empty());
+    }
+}

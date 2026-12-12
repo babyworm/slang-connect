@@ -31,6 +31,24 @@ std::string instancePath(const std::string& hier_path) {
     return hier_path.substr(0, pos);
 }
 
+bool sameGateOrigin(const FFEdge& edge, const ClockDatabase& clocks) {
+    const auto* a = edge.source->domain;
+    const auto* b = edge.dest->domain;
+    if (a->edge != b->edge || !a->source || !b->source || a->source->is_unsafe_comb_clock ||
+        b->source->is_unsafe_comb_clock)
+        return false;
+    const auto from = clocks.gate_branches.find(edge.source->clock_path);
+    const auto to = clocks.gate_branches.find(edge.dest->clock_path);
+    if (from == clocks.gate_branches.end() || to == clocks.gate_branches.end() ||
+        from->second.origin != to->second.origin || !(from->second.gated || to->second.gated))
+        return false;
+    // Never override an explicit SDC or clock YAML relationship.
+    return std::ranges::none_of(clocks.relationships, [&](const auto& rel) {
+        return !rel.inferred &&
+               ((rel.a == a->source && rel.b == b->source) || (rel.b == a->source && rel.a == b->source));
+    });
+}
+
 bool samePrimitiveInstance(const FFEdge& edge) {
     return edge.source && edge.dest &&
            instancePath(edge.source->hier_path) == instancePath(edge.dest->hier_path);
@@ -128,9 +146,9 @@ void CrossingDetector::analyze() {
             edge.source->domain, edge.dest->domain);
         bool is_async = clock_db_.isAsynchronous(
             edge.source->domain, edge.dest->domain);
-        report.relationship = relationship
-            ? relationshipToString(*relationship)
-            : "inferred_asynchronous";
+        // A clock found only from a flop's event control (not named like a
+        // clock) gets no inferred record; it is as asynchronous as any other.
+        report.relationship = relationship ? relationshipToString(*relationship) : "asynchronous";
         report.timing_basis_ns = timingBasis(report);
 
         // A false path cuts timing analysis, not metastability. Preserve the
@@ -208,7 +226,8 @@ void CrossingDetector::analyze() {
             }
         }
 
-        if (is_async) {
+        const bool provenGate = is_async && sameGateOrigin(edge, clock_db_);
+        if (is_async && !provenGate) {
             report.severity = Severity::High;
             report.category = ViolationCategory::Violation;
             report.id = "VIOLATION-" + std::to_string(++violation_counter_);
@@ -239,14 +258,19 @@ void CrossingDetector::analyze() {
             report.rationale =
                 "Exclusive clock groups exclude clock-pair timing, but mode exclusivity and CDC safety are not "
                 "verified structurally; review whether stored data can be captured across mode changes.";
-        } else if (is_gated && !is_async) {
+        } else if (provenGate || (is_gated && !is_async)) {
             report.severity = Severity::Low;
             report.category = ViolationCategory::Info;
             report.id = "INFO-" + std::to_string(++info_counter_);
             report.rule = "Ac_cdc01";
             report.recommendation = "[Ac_cdc01] Gated-clock crossing — verify clock gating is safe";
+            // The gating, not the underlying divided/same-source relation,
+            // is what decided the category, so report it as such.
+            report.relationship = "gated";
             report.rationale =
-                "A gated clock is involved, so this crossing is downgraded to informational review.";
+                provenGate ? "Matching edges trace to one clock through direct connections and low-latched AND gates. "
+                             "Verify gate enable timing, clock skew and data stability."
+                           : "A gated clock is involved, so this crossing is downgraded to informational review.";
         } else {
             report.severity = Severity::Medium;
             report.category = ViolationCategory::Caution;
@@ -311,16 +335,17 @@ void CrossingDetector::analyze() {
         const std::string& dst_clk_name = report.dest_domain->source->origin_signal.empty()
             ? report.dest_domain->source->name
             : report.dest_domain->source->origin_signal;
-        bool src_standard = ClockTreeAnalyzer::isClockName(src_clk_name);
-        bool dst_standard = ClockTreeAnalyzer::isClockName(dst_clk_name);
+        bool src_standard = ClockTreeAnalyzer::isClockName(leafSignalName(src_clk_name));
+        bool dst_standard = ClockTreeAnalyzer::isClockName(leafSignalName(dst_clk_name));
 
         if (!src_standard || !dst_standard) {
             std::string bad_names;
             if (!src_standard) bad_names += src_clk_name;
             if (!src_standard && !dst_standard) bad_names += ", ";
             if (!dst_standard) bad_names += dst_clk_name;
-            report.recommendation += ". Also: non-standard clock naming convention (" +
-                bad_names + "). Use *clk*/*clock*/*ck* naming convention";
+            report.recommendation += ". Also: non-standard clock naming convention (" + bad_names +
+                                     "): name a clock with clk, clock or ck as a word of its own, set off by "
+                                     "'_' (clk_a, a_clk, sys_clock; not aclk or clka)";
         }
 
         if (report.timing_basis_ns.has_value() && report.category != ViolationCategory::Violation) {

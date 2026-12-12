@@ -1,0 +1,1 @@
+{"expected_violations": 0, "expected_infos": 0, "expected_crossings": 1, "expected_sync_types": ["two_ff"], "expected_sync_stages": [2], "expected_sva_ids": ["cdc_CAUTION_1_2ff"], "expected_sva_text": ["1'b1 |=> (struct_member_override.s2 == $past(struct_member_override.s1));", "cdc_CAUTION_1_2ff: assert property (p_cdc_CAUTION_1_2ff);"]}

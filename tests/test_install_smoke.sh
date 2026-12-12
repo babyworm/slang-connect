@@ -9,7 +9,6 @@ fi
 BINARY="$1"
 BUILD_DIR="$2"
 BUILD_DIR_ABS="$(cd "$BUILD_DIR" && pwd)"
-ROOT_DIR="$(pwd)"
 
 if [ ! -x "$BINARY" ]; then
     echo "FAIL: built binary not executable: $BINARY" >&2
@@ -30,14 +29,10 @@ fi
 TMP_ROOT="$(mktemp -d)"
 MAKE_PREFIX="$TMP_ROOT/make-prefix"
 CMAKE_PREFIX="$TMP_ROOT/cmake-prefix"
-BUILD_LINK_CREATED=0
 MAKE_BUILD_DIR="$BUILD_DIR_ABS"
 SKIP_MAKE_INSTALL=0
 
 cleanup() {
-    if [ "$BUILD_LINK_CREATED" -eq 1 ]; then
-        rm -f "$ROOT_DIR/build"
-    fi
     rm -rf "$TMP_ROOT"
 }
 trap cleanup EXIT
@@ -52,14 +47,11 @@ if [ ! -x "$CMAKE_INSTALLED" ]; then
     exit 1
 fi
 
+# make install configures and installs ./build. Pointing ./build at another
+# build dir would let that configure rewrite the other dir's paths, which
+# later tests (packaging) install from, so only the default dir is checked.
 if [ "$(basename "$BUILD_DIR_ABS")" != "build" ]; then
-    if [ -e "$ROOT_DIR/build" ]; then
-        SKIP_MAKE_INSTALL=1
-    else
-        ln -s "$BUILD_DIR_ABS" "$ROOT_DIR/build"
-        BUILD_LINK_CREATED=1
-        MAKE_BUILD_DIR="$ROOT_DIR/build"
-    fi
+    SKIP_MAKE_INSTALL=1
 fi
 
 MAKE_INSTALLED=""
@@ -75,7 +67,7 @@ if [ "$SKIP_MAKE_INSTALL" -eq 0 ]; then
         exit 1
     fi
 else
-    echo "INFO: skipping make install check because repository root already has a separate build/ tree"
+    echo "INFO: skipping make install check: it installs ./build, not $BUILD_DIR_ABS"
 fi
 
 verify_help() {

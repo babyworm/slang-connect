@@ -19,7 +19,7 @@ module prim_fifo_async(input logic clk_wr_i, clk_rd_i, rst_wr_ni, rst_rd_ni,
     logic [2:0] fifo_wptr_q, fifo_rptr_q;
     logic [2:0] fifo_wptr_gray_q, fifo_rptr_gray_q;
     assign wready_o = !fifo_wptr_q[2];
-    assign rvalid_o = fifo_wptr_q != fifo_rptr_q;
+    assign rvalid_o = synced_wptr_o != fifo_rptr_gray_q;
     always_ff @(posedge clk_wr_i or negedge rst_wr_ni) begin
         if (!rst_wr_ni) begin
             fifo_wptr_q <= '0;

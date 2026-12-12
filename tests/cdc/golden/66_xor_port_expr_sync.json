@@ -1,0 +1,1 @@
+{"expected_violations": 0, "expected_infos": 0, "expected_crossings": 2, "expected_sync_types": ["two_ff", "two_ff"], "expected_sync_stages": [2, 2], "expected_sva_ids": ["cdc_CAUTION_1_2ff", "cdc_CAUTION_2_2ff"], "expected_sva_text": ["1'b1 |=> (xor_port_expr_sync.u_sync.s2 == $past(xor_port_expr_sync.u_sync.s1));"]}

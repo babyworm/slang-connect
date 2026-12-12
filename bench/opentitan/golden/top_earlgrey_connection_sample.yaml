@@ -1,6 +1,6 @@
 seed: svlens-accuracy-v1
 per_stratum: 5
-population_sha256: 32625e259f9208b86d50972cd6a191a598e3d723d9487b9bee745401e4ba7445
+population_sha256: 576804dc83d1cecaad0e2f4e37fde64ccb2fccddc22e95123b255a64d8637abc
 labels:
   - id: 000fbc0a685357f0
     verdict: confirmed
@@ -17,50 +17,62 @@ labels:
   - id: 00728bc155a2ce46
     verdict: confirmed
     evidence: prim_generic_flop_2sync.sv:23-39
-  - id: 003a71bd6be9b10e
+  - id: 000141623ad17573
     verdict: confirmed
-    evidence: alert_handler_reg_top.sv:93-97,6392-6400,11002
-  - id: 003e45fa8d8b6f08
+    evidence: top_earlgrey/ip/rstmgr/rtl/autogen/rstmgr.sv:376-392; top_earlgrey.sv:2275-2281; csrng_core.sv:1275-1277
+    note: The reset manager uses the mux clk_o as the Domain0 system reset output, which feeds CSRNG and its arbiter reset
+  - id: 00017625baf1d593
     verdict: confirmed
-    evidence: uart_reg_top.sv:93-97,811-819,1553
-  - id: 0045f9c987a2cce5
+    evidence: rom_ctrl.sv:157-160,180,191-200,238-256; rom_ctrl_mux.sv:61; rom_ctrl_fsm.sv:226; rom_ctrl_reg_pkg.sv:44-66
+    note: scr_rdata[23] reaches hw2reg.exp_digest[2].d[23]; packed offset 33*2 + 1 + 23 = 90
+  - id: 00030268d6cfeb77
     verdict: confirmed
-    evidence: otbn_rf_bignum.sv:53-66,103-105
-  - id: 00480aac7b5b7853
+    evidence: top_earlgrey/ip/clkmgr/rtl/autogen/clkmgr.sv:428-432; top_earlgrey.sv:1866-1870; adc_ctrl_core.sv:245-323
+    note: The IO-div4 peripheral clock gate output feeds ADC clock-domain filter synchronization
+  - id: 0003251cff819a63
     verdict: confirmed
-    evidence: rv_plic_reg_top.sv:93-97,9497-9505,21696
-  - id: 005007bf6e9566ff
+    evidence: ibex_core.sv:724,842-845; ibex_pkg.sv:13-20; ibex_top.sv:524-617
+    note: crash_dump_o.last_data_addr[6] occupies buffer bit 1 + 32 exception-address bits + 6 = 39
+  - id: 0003be52c71ad35b
     verdict: confirmed
-    evidence: ibex_top.sv:525-617, ibex_pkg.sv:15-20
-    note: The 30 concatenation operands right of data_we_o total 513 bits, including the 128-bit crash_dump_t
-  - id: 00191a50cb77698a
-    verdict: confirmed
-    evidence: prim_subreg.sv:30-58, alert_handler_reg_top.sv:9710-9720
-  - id: 001925ee5baa4073
-    verdict: confirmed
-    evidence: prim_subreg.sv:30-58, rv_plic_reg_top.sv:2941-2951
+    evidence: tlul_pkg.sv:38-83; xbar_main.sv:509; top_earlgrey.sv:2099-2102,2691; top_earlgrey/ip/rv_plic/rtl/autogen/rv_plic_reg_top.sv:95,20152-20158,22902
+    note: TL a_data[24] is aggregate bit 1 d_ready + 21 a_user + 24 = 46 and feeds subregister wd bit 0
   - id: 0020789ae0cfe1c4
     verdict: confirmed
     evidence: ibex_cs_registers.sv:278,435-449,729-745,1222-1229,1250-1262
     note: The counter may affect the combinational CSR SET/CLEAR write-data port even when mcycle write-enable is low
-  - id: 003e80a7a9551a45
+  - id: 006b03e065183d9e
     verdict: confirmed
-    evidence: prim_alert_receiver.sv:61-78
-  - id: 004eb55db3e9b70c
+    evidence: otbn.sv:374; tlul_adapter_sram.sv:123-139,156-178,392-404
+    note: The request FIFO rvalid_o drives reqfifo_rvalid, which gates tl_out.d_valid at u_rsp_gen.tl_i. An error-free write sets d_valid when the FIFO is valid.
+  - id: 009a89bac0c940eb
     verdict: confirmed
-    evidence: prim_subreg.sv:30-58, pinmux_reg_top.sv
+    evidence: ibex_cs_registers.sv:435-449,729-745,1251-1262
+    note: The indexed CSR read mux can place another counter value on the shared CSR SET/CLEAR write-data bus; this does not imply the target counter write-enable is asserted
+  - id: 002d3276cb28c402
+    verdict: confirmed
+    evidence: ibex_id_stage.sv:294,337-385,451,644; ibex_core.sv:535,912,946; ibex_cs_registers.sv:276-278,534,604-615,1251-1260
+    note: The decoder immediate selector controls ALU operand B. The CSR address supplies mhpmcounter_idx, which selects mhpmcounter_we[4] for gen_cntrs[1]. This is structural control flow only.
+  - id: 00591d13c96c1494
+    verdict: confirmed
+    evidence: pinmux.sv:90-95,410-426; pinmux_wkup.sv:20,81-85
+    note: The reg2hw pad selector chooses a wakeup mux input for detector 0. Its pin_value feeds pin_value_i and then the filter input.
+  - id: 0000184e8b06eb11
+    verdict: confirmed
+    evidence: top_earlgrey/ip/rstmgr/rtl/autogen/rstmgr.sv:376-392; top_earlgrey.sv:2297-2315; entropy_src_core.sv:1886
+    note: The scan-mode reset mux makes u_0_sys.q_o a possible, not unconditional, source of the entropy-source FIFO reset
+  - id: 0000871f2f4ed00e
+    verdict: confirmed
+    evidence: ibex_core.sv:575,707-713; ibex_load_store_unit.sv:107-108,125-130,171-178,485; ibex_top.sv:216-236; rv_core_ibex.sv:82-83,233,319-350,361-369; tlul_adapter_host.sv:88-106; tlul_cmd_intg_gen.sv:27-30; tlul_fifo_sync.sv:32-56; prim_fifo_sync.sv:36-43; tlul_pkg.sv:35-55,71-83; top_earlgrey.sv:34,765-779,2623; xbar_main.sv:473,779-789; tlul_socket_1n.sv:79-82
+    note: At address offset 2, the LSU rotates lsu_wdata_i[16] to data_wdata_o[0]. The zero-depth data FIFO forwards a_data[0] to fifo_h.tl_h_i[22] above 21 a_user bits and d_ready.
+  - id: 0000f82ad3e8dc07
+    verdict: confirmed
+    evidence: top_earlgrey/ip/rstmgr/rtl/autogen/rstmgr.sv:516-537; top_earlgrey.sv:1280-1295; spi_host.sv:419
+    note: The SPI-host reset crosses a runtime scan mux before the status synchronizer reset input
+  - id: 000221e2e43c6262
+    verdict: confirmed
+    evidence: top_earlgrey/ip/rstmgr/rtl/autogen/rstmgr.sv:376-392; top_earlgrey.sv:2099-2112; top_earlgrey/ip/rv_plic/rtl/autogen/rv_plic_reg_top.sv:2708
+    note: The Domain0 system reset is a possible branch of the scan mux feeding the PLIC subregister reset
   - id: 00029290f413b192
     verdict: confirmed
     evidence: rv_plic_reg_top.sv:95-101,23286
-  - id: 000c35acbe232e15
-    verdict: confirmed
-    evidence: alert_handler_reg_top.sv:95-101,12150
-  - id: 00119dd3194daa19
-    verdict: confirmed
-    evidence: adc_ctrl_reg_top.sv:93-101,3630
-  - id: 00168ad8dd976162
-    verdict: confirmed
-    evidence: pinmux_reg_top.sv:95-101,25234
-  - id: 00211a1157afb67d
-    verdict: confirmed
-    evidence: rv_timer_reg_top.sv:93-101,481

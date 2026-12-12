@@ -1,14 +1,8 @@
 // Test 49 (positive): hierarchical reference into a generate-array
 // labeled with a digit-medial-underscore name (`gen_2stage`).
-// Slang's `getHierarchicalPath()` returns `gen_2stage[1]` for the
-// reference, while `getExternalName()` flattens the labeled entry
-// to `genblk1` (the auto-name form, since slang may not preserve
-// labels with digits in mid-position).
-//
-// Round 11 fix in connectivity.cpp::findFFByName adds a generic
-// "parent-prefix + index + leaf-suffix" scan that bridges this
-// pathological label-name mismatch by suffix-matching against
-// output_map.
+// The flop is named `u_sub.gen_2stage[1].q_inner`, as slang's
+// `getHierarchicalPath()` names the reference, so it resolves by a
+// direct lookup.
 //
 // Expected: 1 violation, 0 cautions, 0 infos, 1 crossing.
 

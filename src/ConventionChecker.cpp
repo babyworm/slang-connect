@@ -3,193 +3,842 @@
 #include <fmt/core.h>
 #include <yaml-cpp/yaml.h>
 
+#include <algorithm>
+#include <bitset>
 #include <optional>
 #include <regex>
 #include <set>
 #include <stdexcept>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace connect {
 
 namespace {
 
-std::optional<std::string> getString(const YAML::Node& node, const char* key) {
-    if (node && node[key]) {
-        try {
-            return node[key].as<std::string>();
-        } catch (const YAML::Exception&) {
-            return std::nullopt;
-        }
-    }
-    return std::nullopt;
+[[noreturn]] void badConvention(const std::string& path, const std::string& why) {
+    throw std::runtime_error(fmt::format("--convention '{}': {}", path, why));
 }
 
-// Per-field YAML extraction. Previously the whole extraction block was
-// wrapped in a single try/catch; a single bad scalar
-// (`max_line_length: nope`) aborted the rest of the parse, silently
-// disabling later valid keys depending on user key order.  This helper
-// catches conversion errors per-field so a typo in one field no longer
-// skips later valid ones.
-template <typename T> void tryAssign(const YAML::Node& node, const char* key, T& dst, const std::string& yamlPath) {
-    if (!node[key])
+// String-valued key: a scalar, or null (`key:` with no value) meaning "".
+std::string stringValue(const YAML::Node& node, const std::string& key, const std::string& path) {
+    if (node.IsNull())
+        return {};
+    if (!node.IsScalar())
+        badConvention(path, fmt::format("key '{}' must be a string", key));
+    return node.as<std::string>();
+}
+
+template <typename T>
+T typedValue(const YAML::Node& node, const std::string& key, const char* typeName, const std::string& path) {
+    if (!node.IsScalar())
+        badConvention(path, fmt::format("key '{}' must be {}", key, typeName));
+    try {
+        return node.as<T>();
+    } catch (const YAML::Exception&) {
+        badConvention(path, fmt::format("key '{}' must be {}, got '{}'", key, typeName, node.as<std::string>()));
+    }
+}
+
+// Nested legacy form `input: { prefix: i_ }`.
+std::string nestedPrefix(const YAML::Node& node, const std::string& key, const std::string& path) {
+    if (!node.IsMap())
+        badConvention(path, fmt::format("key '{}' must be a mapping with a 'prefix' entry", key));
+    std::string prefix;
+    for (const auto& child : node) {
+        const auto childKey = child.first.as<std::string>();
+        if (childKey != "prefix")
+            badConvention(path, fmt::format("unknown key '{}.{}' (allowed: {}.prefix)", key, childKey, key));
+        prefix = stringValue(child.second, key + ".prefix", path);
+    }
+    return prefix;
+}
+
+std::vector<std::string> splitCsv(const std::string& s) {
+    std::vector<std::string> out;
+    size_t start = 0;
+    while (start < s.size()) {
+        size_t end = s.find(',', start);
+        if (end == std::string::npos)
+            end = s.size();
+        size_t b = start, e = end;
+        while (b < e && std::isspace(static_cast<unsigned char>(s[b])))
+            ++b;
+        while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1])))
+            --e;
+        if (b < e)
+            out.emplace_back(s, b, e - b);
+        start = end + 1;
+    }
+    return out;
+}
+
+// Finds the regex shapes on which a backtracking matcher such as std::regex
+// can try exponentially (or high-polynomially) many ways to split a name:
+//  - a quantifier on a quantified atom: a++, a*+, [a-z0-9]++, a{1,}+.
+//    ECMAScript has no possessive quantifiers; libstdc++ reads a++ as (a+)+.
+//  - a group that may match more than once in a row ("(...)+", "(...)*",
+//    "(...){2}", "(...){1,9}") whose body can match texts of different
+//    lengths through a quantifier ("a+", "a?", "b{1,3}"), an empty
+//    alternative ("(a|)"), alternatives that build one text two ways
+//    ("(a|aa)", "(a|ab|b)") or a back-reference: (a+)+, (a*)*, (a?)+,
+//    (aa?)+, (a|)+, (a|aa)+, (.*a){12}, (a|b+)+. Such a group is accepted
+//    when every match of its body starts or ends with a character that its
+//    optional, repeating and alternative parts cannot match -- the '_' in
+//    the routine (_[a-z0-9]+)*, the 'b' in (a+b)+ -- since that character
+//    then marks where each match begins.
+//  - a group that may match more than once in a row whose body matches one
+//    text in two ways: (a|a)+, ([a-z]|\w)+, (a{2}|aa)+.
+// It is a heuristic. Still accepted: chains such as .*a.*a.*a (polynomial
+// rather than exponential), and two repeating parts side by side that trade
+// characters inside each match of a separated group, as in (_a*a*)+ or
+// (_[a-z]+[a-z0-9]*)*. Rejected though safe: alternatives that start with
+// the same separator, as in (_[a-z]+|_[0-9]+)* (write (_([a-z]+|[0-9]+))*
+// instead). A pattern it cannot read is left to std::regex to report.
+class NestedRepeatScanner {
+public:
+    explicit NestedRepeatScanner(std::string_view pattern) : p_(pattern) {}
+
+    bool found() {
+        const Body body = sequence(0);
+        return stacked_ || (ok_ && pos_ == p_.size() && body.nestedRepeat);
+    }
+
+private:
+    using Chars = std::bitset<256>;
+    static constexpr unsigned kMany = 1000000; // no upper bound
+    static constexpr size_t kSpelledOut = 64;  // the longest text a{n} is written out to
+
+    // How many times an atom or group may match in a row: "*" is {0, kMany}.
+    struct Repeat {
+        unsigned low = 1;
+        unsigned high = 1;
+    };
+
+    // What a sequence of atoms (the pattern, an alternative, a group body)
+    // can match.
+    struct Body {
+        Chars all;                   // every character it can match
+        Chars variable;              // the characters its optional, repeating or alternative parts can match
+        std::vector<Chars> leading;  // one-character parts that every match starts with, in order
+        std::vector<Chars> trailing; // one-character parts that every match ends with, in order
+        bool hasVariable = false;    // it has an optional, repeating or alternative part
+        bool canBeEmpty = true;      // it can match the empty text
+        bool elastic = false;        // it can match texts of different lengths (see above)
+        bool ambiguous = false;      // it can match one text in two ways
+        bool nestedRepeat = false;   // one of the shapes above, anywhere inside
+        bool oneLength = true;       // every match has the same length ...
+        size_t length = 0;           // ... this one
+    };
+    struct Atom {
+        Chars chars;         // the characters it can match
+        bool single = false; // it matches exactly one character
+        bool varies = false; // it matches text of varying length (a back-reference)
+    };
+
+    static Chars range(unsigned char low, unsigned char high) {
+        Chars chars;
+        for (unsigned c = low; c <= high; ++c)
+            chars.set(c);
+        return chars;
+    }
+    static Chars digits() { return range('0', '9'); }
+    static Chars word() { return digits() | range('a', 'z') | range('A', 'Z') | range('_', '_'); }
+    static Chars space() { return range('\t', '\r') | range(' ', ' '); }
+
+    // A class name inside brackets ("[[:alpha:]]"). A name std::regex does
+    // not know (it rejects the pattern) may match anything.
+    static Chars namedClass(std::string_view name) {
+        const Chars lower = range('a', 'z');
+        const Chars upper = range('A', 'Z');
+        if (name == "alpha")
+            return lower | upper;
+        if (name == "alnum")
+            return lower | upper | digits();
+        if (name == "digit" || name == "d")
+            return digits();
+        if (name == "w")
+            return word();
+        if (name == "lower")
+            return lower;
+        if (name == "upper")
+            return upper;
+        if (name == "xdigit")
+            return digits() | range('a', 'f') | range('A', 'F');
+        if (name == "space" || name == "s")
+            return space();
+        if (name == "blank")
+            return range(' ', ' ') | range('\t', '\t');
+        if (name == "punct")
+            return range('!', '/') | range(':', '@') | range('[', '`') | range('{', '~');
+        if (name == "cntrl")
+            return range(0, 31) | range(127, 127);
+        if (name == "graph")
+            return range('!', '~');
+        if (name == "print")
+            return range(' ', '~');
+        return ~Chars();
+    }
+
+    bool more() const { return ok_ && pos_ < p_.size(); }
+
+    // The escape at pos_ ('\' and what follows). In a class "\b" is a backspace.
+    Atom escape(bool inClass) {
+        Atom atom;
+        if (pos_ + 1 >= p_.size()) {
+            ok_ = false;
+            return atom;
+        }
+        const char c = p_[pos_ + 1];
+        pos_ += 2;
+        auto one = [&](Chars chars) {
+            atom.chars = chars;
+            atom.single = true;
+        };
+        auto skip = [&](size_t count) {
+            for (; count > 0 && pos_ < p_.size() && std::isalnum(static_cast<unsigned char>(p_[pos_])); --count)
+                ++pos_;
+        };
+        switch (c) {
+        case 'd':
+            one(digits());
+            break;
+        case 'D':
+            one(~digits());
+            break;
+        case 'w':
+            one(word());
+            break;
+        case 'W':
+            one(~word());
+            break;
+        case 's':
+            one(space());
+            break;
+        case 'S':
+            one(~space());
+            break;
+        case 'n':
+            one(range('\n', '\n'));
+            break;
+        case 'r':
+            one(range('\r', '\r'));
+            break;
+        case 't':
+            one(range('\t', '\t'));
+            break;
+        case 'f':
+            one(range('\f', '\f'));
+            break;
+        case 'v':
+            one(range('\v', '\v'));
+            break;
+        case '0':
+            one(range('\0', '\0'));
+            break;
+        // \xHH, \uHHHH, \cX: one character, not decoded, so it may be any.
+        case 'x':
+            skip(2);
+            one(~Chars());
+            break;
+        case 'u':
+            skip(4);
+            one(~Chars());
+            break;
+        case 'c':
+            skip(1);
+            one(~Chars());
+            break;
+        case 'b':
+            if (inClass)
+                one(range('\b', '\b'));
+            break; // a word boundary matches no character
+        case 'B':
+            if (inClass)
+                one(range('B', 'B'));
+            break;
+        default:
+            if (!inClass && c >= '1' && c <= '9') { // a back-reference
+                atom.chars = ~Chars();
+                atom.varies = true;
+            } else {
+                one(range(static_cast<unsigned char>(c), static_cast<unsigned char>(c)));
+            }
+        }
+        return atom;
+    }
+
+    // The class "[...]" at pos_: the characters it matches.
+    Chars charClass() {
+        ++pos_;
+        const bool negate = more() && p_[pos_] == '^';
+        if (negate)
+            ++pos_;
+        auto member = [&]() -> Atom {
+            if (p_[pos_] == '\\')
+                return escape(true);
+            Atom atom;
+            atom.single = true;
+            // "[:alpha:]", "[.a.]" or "[=a=]" inside the brackets.
+            if (p_[pos_] == '[' && pos_ + 1 < p_.size() &&
+                std::string_view(":.=").find(p_[pos_ + 1]) != std::string_view::npos) {
+                const char close[] = {p_[pos_ + 1], ']'};
+                if (const size_t end = p_.find(std::string_view(close, 2), pos_ + 2); end != std::string_view::npos) {
+                    atom.chars = close[0] == ':' ? namedClass(p_.substr(pos_ + 2, end - pos_ - 2)) : ~Chars();
+                    pos_ = end + 2;
+                    return atom;
+                }
+            }
+            atom.chars.set(static_cast<unsigned char>(p_[pos_++]));
+            return atom;
+        };
+        auto only = [](const Atom& atom) -> std::optional<unsigned char> {
+            if (atom.chars.count() != 1)
+                return std::nullopt;
+            for (unsigned c = 0; c < 256; ++c) {
+                if (atom.chars.test(c))
+                    return static_cast<unsigned char>(c);
+            }
+            return std::nullopt;
+        };
+        Chars chars;
+        while (more() && p_[pos_] != ']') {
+            const Atom low = member();
+            // "a-z": a range between two characters; "-" first or last is itself.
+            if (more() && p_[pos_] == '-' && pos_ + 1 < p_.size() && p_[pos_ + 1] != ']') {
+                ++pos_;
+                const Atom high = member();
+                const auto from = only(low);
+                const auto to = only(high);
+                if (from && to && *from <= *to)
+                    chars |= range(*from, *to);
+                else
+                    chars |= low.chars | high.chars | range('-', '-');
+                continue;
+            }
+            chars |= low.chars;
+        }
+        if (!more()) {
+            ok_ = false;
+            return chars;
+        }
+        ++pos_; // ']'
+        return negate ? ~chars : chars;
+    }
+
+    // The atom at pos_: a character, '.', a class, an escape, '^' or '$'.
+    Atom atom() {
+        const char c = p_[pos_];
+        if (c == '[')
+            return {charClass(), true};
+        if (c == '\\')
+            return escape(false);
+        ++pos_;
+        Atom atom;
+        if (c == '^' || c == '$')
+            return atom; // matches no character
+        atom.chars = c == '.' ? ~(range('\n', '\n') | range('\r', '\r'))
+                              : range(static_cast<unsigned char>(c), static_cast<unsigned char>(c));
+        atom.single = true;
+        return atom;
+    }
+
+    static Body bodyOf(const Atom& atom) {
+        Body body;
+        if (atom.varies) { // a back-reference: any text, perhaps empty
+            body.all = body.variable = atom.chars;
+            body.hasVariable = body.elastic = true;
+            body.oneLength = false;
+        } else if (atom.single) {
+            body.all = atom.chars;
+            body.leading = body.trailing = {atom.chars};
+            body.canBeEmpty = false;
+            body.length = 1;
+        }
+        return body; // else '^', '$' or '\b': no character
+    }
+
+    // The quantifier at pos_, if any: "*", "+", "?", "{n}", "{n,}" or
+    // "{n,m}", each perhaps lazy. A '{' that starts none is a literal.
+    std::optional<Repeat> quantifier() {
+        if (!more())
+            return std::nullopt;
+        Repeat repeat;
+        const char c = p_[pos_];
+        if (c == '*' || c == '+' || c == '?') {
+            repeat.low = c == '+' ? 1 : 0;
+            repeat.high = c == '?' ? 1 : kMany;
+            ++pos_;
+        } else if (c == '{') {
+            size_t i = pos_ + 1;
+            auto number = [&](unsigned& value) {
+                const size_t start = i;
+                for (value = 0; i < p_.size() && std::isdigit(static_cast<unsigned char>(p_[i])); ++i)
+                    value = std::min(value * 10 + static_cast<unsigned>(p_[i] - '0'), kMany);
+                return i > start;
+            };
+            if (!number(repeat.low))
+                return std::nullopt;
+            repeat.high = repeat.low;
+            if (i < p_.size() && p_[i] == ',') {
+                ++i;
+                if (!number(repeat.high))
+                    repeat.high = kMany;
+            }
+            if (i >= p_.size() || p_[i] != '}')
+                return std::nullopt;
+            pos_ = i + 1;
+        } else {
+            return std::nullopt;
+        }
+        if (more() && p_[pos_] == '?')
+            ++pos_; // lazy
+        return repeat;
+    }
+
+    // Whether the matches of a part that may match more than once in a row
+    // split a name in one way only: each starts or ends with a character
+    // that its optional, repeating and alternative parts cannot match.
+    static bool hasSeparator(const Body& body) {
+        auto apart = [&](const Chars& chars) { return chars.any() && (chars & body.variable).none(); };
+        return std::any_of(body.leading.begin(), body.leading.end(), apart) ||
+               std::any_of(body.trailing.begin(), body.trailing.end(), apart);
+    }
+
+    // Appends `part`, matched `repeat` times in a row, to the sequence `body`.
+    static void append(Body& body, const Body& part, Repeat repeat) {
+        const bool again = repeat.high >= 2; // it may match more than once in a row
+        body.nestedRepeat = body.nestedRepeat || part.nestedRepeat ||
+                            (again && (part.ambiguous || (part.elastic && !hasSeparator(part))));
+        // A fixed text matched an exact number of times is that text written
+        // out: a{2} is aa, so (a{2}|aa) has two equal alternatives.
+        if (repeat.low == repeat.high && repeat.low >= 2 && !part.hasVariable && !part.leading.empty() &&
+            part.leading.size() * repeat.low <= kSpelledOut) {
+            for (unsigned k = 0; k < repeat.low; ++k)
+                append(body, part, Repeat{});
+            return;
+        }
+        body.all |= part.all;
+        body.ambiguous = body.ambiguous || part.ambiguous;
+        body.elastic = body.elastic || part.elastic || (repeat.low != repeat.high && part.all.any());
+        body.canBeEmpty = body.canBeEmpty && (part.canBeEmpty || repeat.low == 0);
+        if (part.oneLength && repeat.low == repeat.high)
+            body.length = std::min(body.length + part.length * repeat.low, size_t{kMany});
+        else
+            body.oneLength = false;
+        if (repeat.low == 1 && repeat.high == 1) {
+            // Matched once: its one-character ends extend this body's.
+            body.variable |= part.variable;
+            if (!body.hasVariable)
+                body.leading.insert(body.leading.end(), part.leading.begin(), part.leading.end());
+            if (part.hasVariable)
+                body.trailing = part.trailing;
+            else
+                body.trailing.insert(body.trailing.end(), part.trailing.begin(), part.trailing.end());
+            body.hasVariable = body.hasVariable || part.hasVariable;
+            return;
+        }
+        // Optional or repeated: every character it matches is variable.
+        body.variable |= part.all;
+        body.trailing.clear();
+        body.hasVariable = true;
+    }
+
+    // One of several alternatives, each compared with every other one.
+    static Body alternatives(const std::vector<Body>& branches) {
+        Body body;
+        body.canBeEmpty = false;
+        bool fixed = true;         // every alternative is one fixed text
+        bool someEmpty = false;    // an alternative can match the empty text ...
+        bool someNonEmpty = false; // ... and another cannot: (a|) is elastic
+        Chars starts;              // the characters an alternative can start with
+        for (const auto& branch : branches) {
+            body.all |= branch.all;
+            body.canBeEmpty = body.canBeEmpty || branch.canBeEmpty;
+            body.elastic = body.elastic || branch.elastic;
+            body.ambiguous = body.ambiguous || branch.ambiguous;
+            body.nestedRepeat = body.nestedRepeat || branch.nestedRepeat;
+            (branch.canBeEmpty ? someEmpty : someNonEmpty) = true;
+            fixed = fixed && !branch.hasVariable;
+            if (!branch.leading.empty())
+                starts |= branch.leading.front();
+        }
+        body.elastic = body.elastic || (someEmpty && someNonEmpty);
+        body.length = branches.front().length;
+        body.oneLength = std::all_of(branches.begin(), branches.end(), [&](const Body& branch) {
+            return branch.oneLength && branch.length == body.length;
+        });
+        if (!fixed) {
+            // Texts that are not fixed are not compared one by one: of
+            // different lengths, as in ((a|ab)|b), they are elastic.
+            body.elastic = body.elastic || !body.oneLength;
+        } else {
+            // Fixed texts (their `leading` spells them out), pair by pair.
+            for (size_t i = 0; i < branches.size(); ++i) {
+                for (size_t j = i + 1; j < branches.size(); ++j) {
+                    const auto* shorter = &branches[i].leading;
+                    const auto* longer = &branches[j].leading;
+                    if (shorter->size() > longer->size())
+                        std::swap(shorter, longer);
+                    bool prefix = !shorter->empty(); // the shorter text can start the longer one
+                    for (size_t k = 0; k < shorter->size(); ++k)
+                        prefix = prefix && ((*shorter)[k] & (*longer)[k]).any();
+                    if (shorter->size() == longer->size()) {
+                        // (a|a) and ([a-z]|\w) match one text in two ways.
+                        body.ambiguous = body.ambiguous || prefix;
+                    } else {
+                        // (a|aa), (a|ab|b): what the longer text adds can
+                        // start another match, so "ab" is a.b or ab.
+                        body.elastic = body.elastic || (prefix && ((*longer)[shorter->size()] & starts).any());
+                    }
+                }
+            }
+            if (body.oneLength) {
+                // (i|o) reads as [io] and (ab|cd) as [ac][bd].
+                body.leading.assign(body.length, Chars());
+                for (const auto& branch : branches) {
+                    for (size_t k = 0; k < body.leading.size() && k < branch.leading.size(); ++k)
+                        body.leading[k] |= branch.leading[k];
+                }
+                body.trailing = body.leading;
+                return body;
+            }
+        }
+        // Which alternative matches decides the characters at each place:
+        // they all count as variable.
+        body.variable = body.all;
+        body.hasVariable = true;
+        return body;
+    }
+
+    // Alternatives separated by '|', up to the ')' that closes the group
+    // (depth > 0) or the end of the pattern.
+    Body sequence(int depth) {
+        std::vector<Body> branches{branch(depth)};
+        while (more() && p_[pos_] == '|') {
+            ++pos_;
+            branches.push_back(branch(depth));
+        }
+        if (depth == 0 && more())
+            ok_ = false; // an unbalanced ')'
+        return branches.size() == 1 ? std::move(branches.front()) : alternatives(branches);
+    }
+
+    // One alternative: atoms and groups, each perhaps quantified.
+    Body branch(int depth) {
+        Body body;
+        while (more() && p_[pos_] != '|' && p_[pos_] != ')') {
+            Body part;
+            if (p_[pos_] == '(') {
+                ++pos_;
+                const auto rest = p_.substr(pos_);
+                const bool lookahead = rest.starts_with("?=") || rest.starts_with("?!");
+                if (lookahead || rest.starts_with("?:"))
+                    pos_ += 2;
+                Body inner = sequence(depth + 1);
+                if (!more() || p_[pos_] != ')') {
+                    ok_ = false;
+                    break;
+                }
+                ++pos_;
+                if (lookahead)
+                    part.nestedRepeat = inner.nestedRepeat; // it matches no character
+                else
+                    part = std::move(inner);
+            } else {
+                part = bodyOf(atom());
+                if (!ok_)
+                    break;
+            }
+            Repeat repeat;
+            if (const auto quantified = quantifier()) {
+                repeat = *quantified;
+                while (quantifier()) // a quantifier on a quantified atom: libstdc++ reads a++ as (a+)+
+                    stacked_ = true;
+            }
+            append(body, part, repeat);
+        }
+        return body;
+    }
+
+    std::string_view p_;
+    size_t pos_ = 0;
+    bool ok_ = true;
+    bool stacked_ = false;
+};
+
+// A defensive cap: an adversarial convention.yaml could otherwise stall the
+// run. Patterns longer than 256 characters, and the shapes
+// NestedRepeatScanner finds, are rejected; the routine clock/reset patterns
+// such as ^clk(_[a-z0-9]+)*_i?$ are accepted.
+bool looksLikeRedos(const std::string& pattern) {
+    return pattern.size() > 256 || NestedRepeatScanner(pattern).found();
+}
+
+// A pattern the checker cannot use would otherwise become an INFO finding
+// that --fail-on warn hides, silently disabling the rule: reject it here.
+void validatePattern(const std::string& path, const char* key, const std::string& pattern) {
+    if (pattern.empty())
         return;
+    if (looksLikeRedos(pattern))
+        badConvention(path, fmt::format("key '{}' regex is rejected: longer than 256 characters or a "
+                                        "nested-quantifier (ReDoS) pattern such as (a+)+, (a*)* or (a|b+)+",
+                                        key));
     try {
-        dst = node[key].as<T>();
-    } catch (const YAML::Exception& e) {
-        fmt::print(stderr,
-                   "Warning: convention file '{}' has malformed scalar "
-                   "for '{}': {} -- keeping default value\n",
-                   yamlPath, key, e.what());
+        std::regex compiled(pattern);
+    } catch (const std::regex_error& e) {
+        badConvention(path, fmt::format("key '{}' has an invalid regex '{}': {}", key, pattern, e.what()));
     }
 }
 
-// Fresh review R2 MAJOR: collapse the triplicated input/output/instance
-// nested-prefix YAML guard blocks into a single helper.  Replicating
-// the parent-shape guard plus inner conversion catch per direction
-// made the next paste a fourth time inevitable.
-void tryAssignNestedPrefix(const YAML::Node& root, const char* parent, const char* child, std::string& dst) {
-    try {
-        auto p = root[parent];
-        if (!p || !p.IsMap())
-            return;
-        auto c = p[child];
-        if (!c || !c.IsScalar())
-            return;
-        try {
-            dst = c.as<std::string>();
-        } catch (const YAML::Exception&) {}
-    } catch (const YAML::Exception&) {}
+// Observations whose scopePath is a source file, not an instance path:
+// they come from the source-text and syntax scanners and have no port.
+bool isFileScoped(StyleObservation::Kind kind) {
+    using K = StyleObservation::Kind;
+    switch (kind) {
+    case K::LineTooLong:
+    case K::HardTab:
+    case K::TrailingWhitespace:
+    case K::MultipleModulesPerFile:
+    case K::FileNameMismatch:
+    case K::BareIntegerLiteral:
+    case K::WildcardPortConnection:
+        return true;
+    default:
+        return false;
+    }
 }
 
-// Fresh review R1 + R2 MINOR: ReDoS heuristic regex moved out of the
-// per-call lambda.  The inner static literal either compiles at
-// process start or never; wrapping the construction in try/catch on
-// every call was dead code.  Construction here is guarded once at
-// static-init; consumers see std::nullopt if the literal somehow
-// failed to compile (no real compiler will hit that branch).
-const std::optional<std::regex>& altQuantRegex() {
-    static const std::optional<std::regex> re = []() -> std::optional<std::regex> {
-        try {
-            return std::regex(R"(\([^)]*\|[^)]*[+*][^)]*\)\s*[+*])");
-        } catch (const std::regex_error&) {
-            return std::nullopt;
-        }
-    }();
-    return re;
+// Whether the convention rules ask for this style observation to be
+// reported. The extractor and scanners record observations regardless of
+// the rules file; every kind maps to the key that enables it, so a custom
+// or prefix-only file controls exactly which style rules run.
+bool styleRuleEnabled(StyleObservation::Kind kind, const ConventionRules& rules) {
+    using K = StyleObservation::Kind;
+    switch (kind) {
+    case K::LegacyAlwaysBlock:
+        return rules.prohibitLegacyAlways;
+    case K::AnonymousEnum:
+        return rules.prohibitAnonymousEnums;
+    case K::UnnamedGenerateBlock:
+        return rules.requireNamedGenerateBlocks;
+    case K::ParameterNameViolation:
+        return !rules.parameterCasePattern.empty();
+    case K::TypedefSuffixViolation:
+        return !rules.typedefSuffixPattern.empty();
+    case K::ResetPolarityBad:
+        return rules.enforceResetStyle;
+    case K::MissingDSuffix:
+        return !rules.combInputSuffix.empty();
+    case K::WildcardPortConnection:
+        return rules.prohibitWildcardPortConnections;
+    case K::BareIntegerLiteral:
+        return rules.requireSizedLiterals;
+    case K::MissingQSuffix:
+        return !rules.regOutputSuffix.empty();
+    case K::BannedStateType:
+        return rules.prohibitTwoStateTypes;
+    case K::MissingCaseDefault:
+        return rules.requireCaseDefault;
+    case K::MissingUniqueCase:
+        return rules.requireUniqueCase;
+    case K::LineTooLong:
+        return rules.maxLineLength > 0;
+    case K::HardTab:
+        return rules.prohibitHardTabs;
+    case K::TrailingWhitespace:
+        return rules.prohibitTrailingWhitespace;
+    case K::MultipleModulesPerFile:
+        return rules.prohibitMultipleModulesPerFile;
+    case K::FileNameMismatch:
+        return rules.enforceFileModuleMatch;
+    }
+    return false;
+}
+
+// The rule_id of a style observation: the key styleRuleEnabled reads.
+const char* styleRuleId(StyleObservation::Kind kind) {
+    using K = StyleObservation::Kind;
+    switch (kind) {
+    case K::LegacyAlwaysBlock:
+        return "prohibit_legacy_always";
+    case K::AnonymousEnum:
+        return "prohibit_anonymous_enums";
+    case K::UnnamedGenerateBlock:
+        return "require_named_generate_blocks";
+    case K::ParameterNameViolation:
+        return "parameter_case_pattern";
+    case K::TypedefSuffixViolation:
+        return "typedef_suffix_pattern";
+    case K::ResetPolarityBad:
+        return "enforce_reset_style";
+    case K::MissingDSuffix:
+        return "comb_input_suffix";
+    case K::WildcardPortConnection:
+        return "prohibit_wildcard_port_connections";
+    case K::BareIntegerLiteral:
+        return "require_sized_literals";
+    case K::MissingQSuffix:
+        return "reg_output_suffix";
+    case K::BannedStateType:
+        return "prohibit_two_state_types";
+    case K::MissingCaseDefault:
+        return "require_case_default";
+    case K::MissingUniqueCase:
+        return "require_unique_case";
+    case K::LineTooLong:
+        return "max_line_length";
+    case K::HardTab:
+        return "prohibit_hard_tabs";
+    case K::TrailingWhitespace:
+        return "prohibit_trailing_whitespace";
+    case K::MultipleModulesPerFile:
+        return "prohibit_multiple_modules_per_file";
+    case K::FileNameMismatch:
+        return "enforce_file_module_match";
+    }
+    return "";
 }
 
 } // namespace
 
+const std::vector<std::string>& conventionRuleIds() {
+    static const std::vector<std::string> ids = {"input_naming",
+                                                 "output_naming",
+                                                 "inout_suffix",
+                                                 "instance_prefix",
+                                                 "lowercase_port_names",
+                                                 "active_low_suffix",
+                                                 "reject_digit_only_suffix",
+                                                 "clock_pattern",
+                                                 "reset_pattern",
+                                                 "parameter_case_pattern",
+                                                 "typedef_suffix_pattern",
+                                                 "prohibit_legacy_always",
+                                                 "prohibit_anonymous_enums",
+                                                 "require_named_generate_blocks",
+                                                 "enforce_reset_style",
+                                                 "comb_input_suffix",
+                                                 "prohibit_wildcard_port_connections",
+                                                 "require_sized_literals",
+                                                 "reg_output_suffix",
+                                                 "prohibit_two_state_types",
+                                                 "require_case_default",
+                                                 "require_unique_case",
+                                                 "max_line_length",
+                                                 "prohibit_hard_tabs",
+                                                 "prohibit_trailing_whitespace",
+                                                 "prohibit_multiple_modules_per_file",
+                                                 "enforce_file_module_match"};
+    return ids;
+}
+
 ConventionRules loadConventionRules(const std::string& yamlPath) {
-    // Round 39 review: yaml-cpp throws on malformed/adversarial YAML
-    // (deep nesting, anchor cycles, EOF mid-document).  Wrap the
-    // load so a hostile convention file no longer aborts the whole
-    // conn run; we surface the parse error as a runtime_error the
-    // caller can catch and report.
+    // yaml-cpp throws on malformed/adversarial YAML (deep nesting, anchor
+    // cycles, EOF mid-document); surface it as a runtime_error naming the
+    // file so the caller reports it instead of aborting.
     YAML::Node root;
     try {
         root = YAML::LoadFile(yamlPath);
+    } catch (const YAML::BadFile&) {
+        badConvention(yamlPath, "cannot open file");
     } catch (const YAML::Exception& e) {
-        throw std::runtime_error(fmt::format("invalid convention file '{}': YAML parse error: {}", yamlPath, e.what()));
+        badConvention(yamlPath, std::string("YAML parse error: ") + e.what());
     }
-    if (!root || !root.IsMap()) {
-        throw std::runtime_error(fmt::format(
-            "invalid convention file '{}': expected a YAML mapping at the root", yamlPath));
-    }
+    if (!root || !root.IsMap())
+        badConvention(yamlPath, "expected a YAML mapping at the root");
 
     ConventionRules rules;
+    // A typo must fail loudly: an ignored key silently changes which
+    // rules run, and every convention INFO counts toward the exit code.
+    try {
+        for (const auto& entry : root) {
+            const auto key = entry.first.as<std::string>();
+            const auto& value = entry.second;
+            auto str = [&] { return stringValue(value, key, yamlPath); };
+            auto flag = [&] { return typedValue<bool>(value, key, "true or false", yamlPath); };
 
-    // Replaced the previous single outer try/catch with per-field
-    // tryAssign helpers. The old behavior aborted on the first
-    // YAML::BadConversion, silently dropping any later valid keys
-    // (e.g. `max_line_length: nope` would disable `prohibit_hard_tabs:
-    // true` if the bool came after the int in the user's YAML). Now
-    // each field independently catches its own conversion error and
-    // the remaining fields still apply.
-
-    // Round 36+: input_prefix has alternate keys (camelCase, nested).
-    // The string-typed primary path uses tryAssign for consistency;
-    // the alternate paths remain raw because they're already guarded
-    // by node existence checks and string conversion of YAML scalars
-    // is not a typical failure mode (it accepts any scalar repr).
-    if (auto value = getString(root, "input_prefix"); value)
-        rules.inputPrefix = *value;
-    else if (auto value = getString(root, "inputPrefix"); value)
-        rules.inputPrefix = *value;
-    else
-        tryAssignNestedPrefix(root, "input", "prefix", rules.inputPrefix);
-
-    if (auto value = getString(root, "output_prefix"); value)
-        rules.outputPrefix = *value;
-    else if (auto value = getString(root, "outputPrefix"); value)
-        rules.outputPrefix = *value;
-    else
-        tryAssignNestedPrefix(root, "output", "prefix", rules.outputPrefix);
-
-    if (auto value = getString(root, "instance_prefix"); value)
-        rules.instancePrefix = *value;
-    else if (auto value = getString(root, "instancePrefix"); value)
-        rules.instancePrefix = *value;
-    else
-        tryAssignNestedPrefix(root, "instance", "prefix", rules.instancePrefix);
-
-    // Round 36 lowRISC-style fields. All optional; missing keys leave
-    // the field empty/false, which disables the corresponding check.
-    if (auto value = getString(root, "clock_pattern"); value)
-        rules.clockPattern = *value;
-    if (auto value = getString(root, "reset_pattern"); value)
-        rules.resetPattern = *value;
-    if (auto value = getString(root, "active_low_suffix"); value)
-        rules.activeLowSuffix = *value;
-    tryAssign(root, "lowercase_port_names", rules.lowercasePortNames, yamlPath);
-    if (auto value = getString(root, "parameter_case_pattern"); value)
-        rules.parameterCasePattern = *value;
-    if (auto value = getString(root, "typedef_suffix_pattern"); value)
-        rules.typedefSuffixPattern = *value;
-
-    // Round 37 lowRISC suffix mode + digit-tail rejection. Each
-    // suffix field accepts a comma-separated list of alternates
-    // ("_o,_po,_no") so differential-pair (`_p`/`_n`) and other
-    // compound markers can be enumerated. Single-string entries
-    // are equivalent to a 1-element list.
-    auto split_csv = [](const std::string& s) {
-        std::vector<std::string> out;
-        size_t start = 0;
-        while (start < s.size()) {
-            size_t end = s.find(',', start);
-            if (end == std::string::npos)
-                end = s.size();
-            // Trim whitespace
-            size_t b = start, e = end;
-            while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
-            while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
-            if (b < e)
-                out.emplace_back(s, b, e - b);
-            start = end + 1;
+            if (key == "input_prefix" || key == "inputPrefix")
+                rules.inputPrefix = str();
+            else if (key == "output_prefix" || key == "outputPrefix")
+                rules.outputPrefix = str();
+            else if (key == "instance_prefix" || key == "instancePrefix")
+                rules.instancePrefix = str();
+            else if (key == "input")
+                rules.inputPrefix = nestedPrefix(value, key, yamlPath);
+            else if (key == "output")
+                rules.outputPrefix = nestedPrefix(value, key, yamlPath);
+            else if (key == "instance")
+                rules.instancePrefix = nestedPrefix(value, key, yamlPath);
+            else if (key == "clock_pattern")
+                rules.clockPattern = str();
+            else if (key == "reset_pattern")
+                rules.resetPattern = str();
+            else if (key == "active_low_suffix")
+                rules.activeLowSuffix = str();
+            else if (key == "lowercase_port_names")
+                rules.lowercasePortNames = flag();
+            else if (key == "parameter_case_pattern")
+                rules.parameterCasePattern = str();
+            else if (key == "typedef_suffix_pattern")
+                rules.typedefSuffixPattern = str();
+            // Suffix fields accept a comma-separated list of alternates
+            // ("_o,_po,_no") for differential-pair and compound markers.
+            else if (key == "input_suffix")
+                rules.inputSuffixes = splitCsv(str());
+            else if (key == "output_suffix")
+                rules.outputSuffixes = splitCsv(str());
+            else if (key == "inout_suffix")
+                rules.inoutSuffixes = splitCsv(str());
+            else if (key == "reg_output_suffix" || key == "comb_input_suffix") {
+                const std::string supported = key == "reg_output_suffix" ? "_q" : "_d";
+                const auto suffix = str();
+                if (!suffix.empty() && suffix != supported)
+                    badConvention(yamlPath, fmt::format("key '{}' supports only \"{}\" or \"\" (got \"{}\")", key,
+                                                        supported, suffix));
+                (key == "reg_output_suffix" ? rules.regOutputSuffix : rules.combInputSuffix) = suffix;
+            } else if (key == "require_sized_literals")
+                rules.requireSizedLiterals = flag();
+            else if (key == "prohibit_legacy_always")
+                rules.prohibitLegacyAlways = flag();
+            else if (key == "prohibit_anonymous_enums")
+                rules.prohibitAnonymousEnums = flag();
+            else if (key == "prohibit_two_state_types")
+                rules.prohibitTwoStateTypes = flag();
+            else if (key == "require_named_generate_blocks")
+                rules.requireNamedGenerateBlocks = flag();
+            else if (key == "enforce_reset_style")
+                rules.enforceResetStyle = flag();
+            else if (key == "require_unique_case")
+                rules.requireUniqueCase = flag();
+            else if (key == "require_case_default")
+                rules.requireCaseDefault = flag();
+            else if (key == "prohibit_wildcard_port_connections")
+                rules.prohibitWildcardPortConnections = flag();
+            else if (key == "reject_digit_only_suffix")
+                rules.rejectDigitOnlySuffix = flag();
+            else if (key == "max_line_length")
+                rules.maxLineLength = typedValue<int>(value, key, "an integer", yamlPath);
+            else if (key == "prohibit_hard_tabs")
+                rules.prohibitHardTabs = flag();
+            else if (key == "prohibit_trailing_whitespace")
+                rules.prohibitTrailingWhitespace = flag();
+            else if (key == "prohibit_multiple_modules_per_file")
+                rules.prohibitMultipleModulesPerFile = flag();
+            else if (key == "enforce_file_module_match")
+                rules.enforceFileModuleMatch = flag();
+            else
+                badConvention(yamlPath,
+                              fmt::format("unknown key '{}' (see 'svlens help conn' for the convention keys)", key));
         }
-        return out;
-    };
-    if (auto value = getString(root, "input_suffix"); value)
-        rules.inputSuffixes = split_csv(*value);
-    if (auto value = getString(root, "output_suffix"); value)
-        rules.outputSuffixes = split_csv(*value);
-    if (auto value = getString(root, "inout_suffix"); value)
-        rules.inoutSuffixes = split_csv(*value);
-    if (auto value = getString(root, "reg_output_suffix"); value)
-        rules.regOutputSuffix = *value;
-    if (auto value = getString(root, "comb_input_suffix"); value)
-        rules.combInputSuffix = *value;
-    tryAssign(root, "reject_digit_only_suffix", rules.rejectDigitOnlySuffix, yamlPath);
-
-    // US-39E source-text style checks.
-    tryAssign(root, "max_line_length", rules.maxLineLength, yamlPath);
-    tryAssign(root, "prohibit_hard_tabs", rules.prohibitHardTabs, yamlPath);
-    tryAssign(root, "prohibit_trailing_whitespace", rules.prohibitTrailingWhitespace, yamlPath);
-
-    // US-39F file/module naming checks.
-    tryAssign(root, "prohibit_multiple_modules_per_file", rules.prohibitMultipleModulesPerFile, yamlPath);
-    tryAssign(root, "enforce_file_module_match", rules.enforceFileModuleMatch, yamlPath);
-
+    } catch (const YAML::Exception& e) {
+        badConvention(yamlPath, std::string("malformed value: ") + e.what());
+    }
+    validatePattern(yamlPath, "clock_pattern", rules.clockPattern);
+    validatePattern(yamlPath, "reset_pattern", rules.resetPattern);
+    validatePattern(yamlPath, "parameter_case_pattern", rules.parameterCasePattern);
+    validatePattern(yamlPath, "typedef_suffix_pattern", rules.typedefSuffixPattern);
     return rules;
 }
 
@@ -198,56 +847,23 @@ ConventionChecker::ConventionChecker(const ConventionRules& rules) : rules_(rule
 std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const {
     std::vector<Issue> issues;
 
-    // Round 36 lowRISC-style: pre-compile regexes once and cache.
-    // Invalid patterns are silently ignored (the check is skipped) so
-    // a malformed YAML never aborts conn analysis.  A diagnostic is
-    // emitted as exactly one CONVENTION INFO entry per pattern thanks
-    // to the `attempted` flag on the cache.
-    //
-    // Round 39 review (R4 H1): defensive ReDoS cap.  Regex patterns
-    // longer than 256 chars or containing nested-quantifier markers
-    // are rejected.  These are the canonical signature of
-    // catastrophic-backtracking patterns; an adversarial
-    // convention.yaml could otherwise stall the entire run on a
-    // pattern like `(a+)+$`.
-    auto looksLikeRedos = [](const std::string& p) {
-        // Round 39 review (R4 H1): defensive ReDoS heuristic.  We
-        // target only the canonical catastrophic-backtracking
-        // patterns — alternation inside a group that itself has a
-        // quantifier outside, e.g. `(a+|b+)+`, `(.*|x)+`, `(a|a)*`.
-        // Plain repetitions like `(_[a-z]+)*` are NOT ReDoS-prone
-        // when the inner class does not include the literal sep,
-        // and they appear in routine reset/clock patterns; flagging
-        // them would break valid configs.
-        const auto& altQuant = altQuantRegex();
-        if (altQuant && std::regex_search(p, *altQuant))
-            return true;
-        // Three+ consecutive quantifier characters (`+++`, `***`)
-        // are never well-formed ECMAScript and serve as a cheap
-        // syntactic ReDoS canary independent of the regex engine.
-        int run = 0;
-        for (char c : p) {
-            if (c == '+' || c == '*') {
-                if (++run >= 3)
-                    return true;
-            } else {
-                run = 0;
-            }
-        }
-        return false;
-    };
-
-    auto tryCompileCached = [&issues, &looksLikeRedos](const std::string& pattern, const char* label,
-                                                       CachedRegex& cache) -> const std::regex* {
+    // Round 36 lowRISC-style: pre-compile regexes once and cache. An
+    // invalid pattern skips its check and is reported as exactly one
+    // CONVENTION INFO entry thanks to the `attempted` flag on the cache.
+    // Rules loaded from YAML were already validated by
+    // loadConventionRules; this guard covers rules built in code.
+    auto tryCompileCached = [&issues](const std::string& pattern, const char* label,
+                                      CachedRegex& cache) -> const std::regex* {
         if (pattern.empty())
             return nullptr;
         if (cache.attempted)
             return cache.re ? &*cache.re : nullptr;
         cache.attempted = true;
-        if (pattern.size() > 256 || looksLikeRedos(pattern)) {
+        if (looksLikeRedos(pattern)) {
             Issue issue;
             issue.type = Issue::Type::CONVENTION;
             issue.severity = Issue::Severity::INFO;
+            issue.ruleId = label;
             issue.detail = fmt::format("convention rule '{}' rejected (length {} or "
                                        "nested-quantifier ReDoS signature) -- skipping",
                                        label, pattern.size());
@@ -261,6 +877,7 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
             Issue issue;
             issue.type = Issue::Type::CONVENTION;
             issue.severity = Issue::Severity::INFO;
+            issue.ruleId = label;
             issue.detail = fmt::format(
                 "convention rule '{}' has invalid regex '{}': {}",
                 label, pattern, e.what());
@@ -287,6 +904,7 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
                     issue.type = Issue::Type::CONVENTION;
                     issue.severity = Issue::Severity::INFO;
                     issue.port = port;
+                    issue.ruleId = "lowercase_port_names";
                     issue.detail = fmt::format(
                         "port '{}' is not lowercase (lowRISC-style requires "
                         "snake_case)", port.portName);
@@ -312,6 +930,7 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
             issue.type = Issue::Type::CONVENTION;
             issue.severity = Issue::Severity::INFO;
             issue.port = port;
+            issue.ruleId = "active_low_suffix";
             issue.detail = fmt::format(
                 "input port '{}' has active-low suffix '{}' but does not "
                 "match the configured reset/clock pattern -- verify intent",
@@ -339,6 +958,7 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
                     issue.type = Issue::Type::CONVENTION;
                     issue.severity = Issue::Severity::INFO;
                     issue.port = port;
+                    issue.ruleId = "reject_digit_only_suffix";
                     issue.detail = fmt::format(
                         "port '{}' has `_<digit>` suffix (lowRISC prohibits "
                         "this; use `_q2`/`_q3` for pipeline stages)",
@@ -396,6 +1016,7 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
                 issue.type = Issue::Type::CONVENTION;
                 issue.severity = Issue::Severity::INFO;
                 issue.port = port;
+                issue.ruleId = "input_naming";
                 issue.detail = fmt::format(
                     "input port '{}' does not follow naming convention ({})",
                     port.portName, contract);
@@ -409,6 +1030,7 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
                 issue.type = Issue::Type::CONVENTION;
                 issue.severity = Issue::Severity::INFO;
                 issue.port = port;
+                issue.ruleId = "output_naming";
                 issue.detail = fmt::format(
                     "output port '{}' does not follow naming convention ({})",
                     port.portName, contract);
@@ -435,6 +1057,7 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
                     issue.type = Issue::Type::CONVENTION;
                     issue.severity = Issue::Severity::INFO;
                     issue.port = port;
+                    issue.ruleId = "inout_suffix";
                     issue.detail = fmt::format(
                         "inout port '{}' does not follow naming convention "
                         "(expected suffix {})",
@@ -449,6 +1072,10 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
     // module path because the top is the user-named DUT, not an
     // instantiation site subject to the `u_` prefix rule.
     std::set<std::string> checkedInstances;
+    std::unordered_map<std::string, slang::SourceLocation> instanceLocations; // "<parent>.<inst>" -> location
+    if (!rules_.instancePrefix.empty())
+        for (const auto& inst : graph.instances)
+            instanceLocations.emplace(inst.scopePath + "." + inst.name, inst.location);
     for (auto& port : graph.allPorts) {
         const auto& path = port.instancePath;
         if (checkedInstances.contains(path))
@@ -469,7 +1096,14 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
             Issue issue;
             issue.type = Issue::Type::CONVENTION;
             issue.severity = Issue::Severity::INFO;
-            issue.port = port; // Use first port of this instance as reference
+            // Anchor on the instance itself ("<parent>.<inst>"), not on an
+            // arbitrary port of it; the parent scope is where it is named.
+            issue.port.instancePath = dotPos != std::string::npos ? path.substr(0, dotPos) : std::string{};
+            issue.port.portName = instName;
+            issue.port.direction = port.direction;
+            if (const auto it = instanceLocations.find(path); it != instanceLocations.end())
+                issue.port.location = it->second;
+            issue.ruleId = "instance_prefix";
             issue.detail = fmt::format(
                 "instance '{}' does not follow naming convention (expected prefix '{}')",
                 instName, rules_.instancePrefix);
@@ -493,6 +1127,7 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
                 p.portName = cap.name;
                 p.location = cap.location;
                 issue.port = std::move(p);
+                issue.ruleId = "parameter_case_pattern";
                 issue.detail = fmt::format(
                     "parameter '{}' does not follow naming convention "
                     "(expected pattern '{}')",
@@ -517,6 +1152,7 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
                 p.portName = cap.name;
                 p.location = cap.location;
                 issue.port = std::move(p);
+                issue.ruleId = "typedef_suffix_pattern";
                 issue.detail = fmt::format(
                     "typedef '{}' does not follow naming convention "
                     "(expected suffix pattern '{}')",
@@ -526,21 +1162,32 @@ std::vector<Issue> ConventionChecker::check(const ConnectionGraph& graph) const 
         }
     }
 
-    // Round 38: surface ConnectionExtractor-collected style
-    // observations (legacy always block, anonymous enum, unnamed
-    // generate block, parameter / typedef name violations). Each
-    // observation already carries the message body in `detail`.
+    // Round 38: surface ConnectionExtractor / scanner style observations.
+    // Each style rule runs only when the convention YAML enables it (see
+    // styleRuleEnabled), and the `_q` rule is reported once per register
+    // (the extractor sees every assignment, e.g. the reset and the update
+    // branch of the same always_ff).
+    using Kind = StyleObservation::Kind;
+    std::set<std::pair<std::string, std::string>> seenRegisters;
     for (const auto& obs : graph.styleObservations) {
+        if (!styleRuleEnabled(obs.kind, rules_))
+            continue;
+        if (obs.kind == Kind::MissingQSuffix && !seenRegisters.emplace(obs.scopePath, obs.name).second)
+            continue;
+
         Issue issue;
         issue.type = Issue::Type::CONVENTION;
         issue.severity = Issue::Severity::INFO;
-        // Synthesize a port-info shell carrying the scope path so the
-        // existing JSON renderer surfaces a stable location.
-        PortInfo p;
-        p.instancePath = obs.scopePath;
-        p.portName = obs.name.empty() ? std::string("<no-name>") : obs.name;
-        p.location = obs.location;
-        issue.port = std::move(p);
+        issue.port.location = obs.location;
+        if (isFileScoped(obs.kind)) {
+            // Source-text findings have a file and line but no port; their
+            // report locator is `file:line` (see Issue::subject).
+            issue.file = obs.scopePath;
+        } else {
+            issue.port.instancePath = obs.scopePath;
+            issue.port.portName = obs.name.empty() ? std::string("<no-name>") : obs.name;
+        }
+        issue.ruleId = styleRuleId(obs.kind);
         issue.detail = obs.detail;
         // Propagate line/column so JSON consumers get structured
         // fields instead of having to regex-parse detail.

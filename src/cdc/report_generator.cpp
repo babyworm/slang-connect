@@ -1,4 +1,5 @@
 #include "sv-cdccheck/report_generator.h"
+#include "CommonCli.h"
 #include "cdc_html_template.h"
 #include <slang/text/SourceManager.h>
 #include <fstream>
@@ -18,11 +19,15 @@
 namespace sv_cdccheck {
 
 struct SvaSyncAssertion {
-    std::string label;
+    std::string label; // cdc_<id>_<N>ff, N = the chain's stage count (sync_stages)
     std::string clock;
     std::string disable_condition;
+    // When the asserted stages copy their prior stage: the synchronous resets
+    // or clears inactive at the sampled edge. Empty for every edge.
+    std::string antecedent;
     // first stage sampled on the prior clock, then the receiving stage
     std::vector<std::pair<std::string, std::string>> stage_pairs;
+    size_t chain_stages = 0; // N; stage_pairs.size() + 1 stages are asserted
 };
 
 struct SvaFifoGrayAssertion {
@@ -269,17 +274,34 @@ static const char* severityToString(Severity sev) {
 
 static const char* syncTypeToString(SyncType st) {
     switch (st) {
-        case SyncType::None:      return "none";
-        case SyncType::TwoFF:     return "two_ff";
-        case SyncType::ThreeFF:   return "three_ff";
-        case SyncType::GrayCode:  return "gray_code";
-        case SyncType::Handshake: return "handshake";
-        case SyncType::AsyncFIFO: return "async_fifo";
-        case SyncType::MuxSync:   return "mux_sync";
-        case SyncType::PulseSync: return "pulse_sync";
-        case SyncType::JohnsonCounter: return "johnson_counter";
+    case SyncType::None:
+        return "none";
+    case SyncType::TwoFF:
+        return "two_ff";
+    case SyncType::ThreeFF:
+        return "three_ff";
+    case SyncType::GrayCode:
+        return "gray_code";
+    case SyncType::Handshake:
+        return "handshake";
+    case SyncType::AsyncFIFO:
+        return "async_fifo";
+    case SyncType::MuxSync:
+        return "mux_sync";
+    case SyncType::PulseSync:
+        return "pulse_sync";
+    case SyncType::JohnsonCounter:
+        return "johnson_counter";
+    case SyncType::SyncCell:
+        return "sync_cell";
+    case SyncType::NFF:
+        return "n_ff";
     }
     return "unknown";
+}
+
+const char* ReportGenerator::syncTypeName(SyncType type) {
+    return syncTypeToString(type);
 }
 
 static const char* relationshipToString(DomainRelationship::Type rel) {
@@ -419,6 +441,18 @@ bool ClockDatabase::isSdcDeclaredRelationship(const ClockDomain* a, const ClockD
 ReportGenerator::ReportGenerator(const AnalysisResult& result, bool includeSvaIds)
     : result_(result), includeSvaIds_(includeSvaIds) {}
 
+std::string ReportGenerator::relationshipFor(const CrossingReport& crossing) const {
+    if (!crossing.relationship.empty())
+        return crossing.relationship;
+    // Records built outside the pair detector (reset, req/ack, clock-mux rules)
+    // still get a value: the domain-pair relationship when both ends are known.
+    if (!crossing.source_domain || !crossing.dest_domain)
+        return "not_applicable";
+    if (auto relationship = result_.clock_db.relationshipBetween(crossing.source_domain, crossing.dest_domain))
+        return relationshipToString(*relationship);
+    return "asynchronous";
+}
+
 std::string ReportGenerator::jsonEscape(const std::string& s) {
     std::string out;
     out.reserve(s.size() + 8);
@@ -446,7 +480,26 @@ std::string ReportGenerator::jsonEscape(const std::string& s) {
     return out;
 }
 
-void ReportGenerator::generateMarkdown(const std::filesystem::path& output_path) const {
+static std::string waiverSummary(const WaiverRecord& waiver) {
+    if (waiver.inline_comment)
+        return "source comment (// svlens: waive)";
+    std::string text = waiver.id;
+    if (!waiver.reason.empty())
+        text += ": " + waiver.reason;
+    std::string extra = waiver.owner;
+    if (!waiver.date.empty())
+        extra += (extra.empty() ? "" : ", ") + waiver.date;
+    if (!extra.empty())
+        text += " (" + extra + ")";
+    return text;
+}
+
+static bool finishWrite(std::ofstream& out) {
+    out.flush();
+    return out.good();
+}
+
+bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path) const {
     // Escape pipe characters that would break markdown table cells
     auto mdEscape = [](const std::string& s) -> std::string {
         std::string out;
@@ -458,6 +511,8 @@ void ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
     };
 
     std::ofstream out(output_path);
+    if (!out.is_open())
+        return false;
     out << "# CDC Analysis Report\n\n";
     out << "## Summary\n\n";
     out << "| Category | Count |\n";
@@ -498,11 +553,27 @@ void ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
 
     out << "\n## Crossings\n\n";
     for (auto& c : result_.crossings) {
-        out << "### " << c.id << ": "
-            << (c.source_domain ? c.source_domain->canonical_name : "?")
-            << " -> "
-            << (c.dest_domain ? c.dest_domain->canonical_name : "?")
-            << "\n";
+        out << "### " << c.id << ": ";
+        if (c.source_domain && c.dest_domain) {
+            out << c.source_domain->canonical_name << " -> " << c.dest_domain->canonical_name;
+        } else {
+            // Single-clock findings (e.g. Ac_cdc05 clock mux) have no source domain.
+            const ClockDomain* domain = c.dest_domain ? c.dest_domain : c.source_domain;
+            out << (c.rule.empty() ? std::string() : c.rule + " on ")
+                << (domain ? domain->canonical_name : std::string("unknown domain"));
+        }
+        out << "\n";
+        out << "- Category: " << categoryToString(c.category);
+        if (!c.rule.empty())
+            out << " (" << c.rule << ")";
+        out << "\n";
+        if (c.waiver) {
+            // The former id already starts with its category (VIOLATION-1).
+            out << "- Waived by: " << mdEscape(waiverSummary(*c.waiver)) << "; was "
+                << (c.waiver->original_id.empty() ? categoryToString(c.waiver->original_category)
+                                                  : c.waiver->original_id)
+                << "\n";
+        }
         out << "- Source: " << mdEscape(c.source_signal) << "\n";
         out << "- Dest: " << mdEscape(c.dest_signal) << "\n";
         if (!c.path.empty()) {
@@ -513,10 +584,17 @@ void ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
             }
             out << "\n";
         }
+        out << "- Synchronizer: ";
+        if (c.sync_type == SyncType::None)
+            out << "none recognized";
+        else if (c.sync_stages)
+            out << syncTypeToString(c.sync_type) << " (recognized, " << *c.sync_stages << " stages)";
+        else
+            out << syncTypeToString(c.sync_type) << " (recognized)";
+        out << "\n";
         if (!c.recommendation.empty())
             out << "- Fix: " << mdEscape(c.recommendation) << "\n";
-        if (!c.relationship.empty())
-            out << "- Relationship: " << mdEscape(c.relationship) << "\n";
+        out << "- Relationship: " << mdEscape(relationshipFor(c)) << "\n";
         if (!c.rationale.empty())
             out << "- Rationale: " << mdEscape(c.rationale) << "\n";
         if (c.timing_basis_ns.has_value())
@@ -530,11 +608,29 @@ void ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
             out << "- SDC Max Delay: multiple matching constraints; resolve in STA\n";
         out << "\n";
     }
+
+    if (!result_.unused_waivers.empty()) {
+        out << "## Unused Waivers\n\n";
+        out << "These waiver entries matched no crossing in this run; delete them or update their patterns.\n\n";
+        for (const auto& waiver : result_.unused_waivers) {
+            out << "- " << mdEscape(waiver.id);
+            if (!waiver.crossing.empty())
+                out << " crossing `" << mdEscape(waiver.crossing) << "`";
+            if (!waiver.pattern.empty())
+                out << " pattern `" << mdEscape(waiver.pattern) << "`";
+            out << "\n";
+        }
+        out << "\n";
+    }
+    return finishWrite(out);
 }
 
-void ReportGenerator::generateJSON(const std::filesystem::path& output_path) const {
+bool ReportGenerator::generateJSON(const std::filesystem::path& output_path) const {
     std::ofstream out(output_path);
+    if (!out.is_open())
+        return false;
     writeJSON(out);
+    return finishWrite(out);
 }
 
 void ReportGenerator::writeJSON(std::ostream& out) const {
@@ -564,6 +660,8 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
         return {};
     };
     out << "{\n";
+    out << "  \"version\": \"" << kCdcReportVersion << "\",\n";
+    out << "  \"tool_version\": \"" << SVLENS_VERSION << "\",\n";
     out << "  \"summary\": {\n";
     out << "    \"violations\": " << result_.violation_count() << ",\n";
     out << "    \"cautions\": " << result_.caution_count() << ",\n";
@@ -696,10 +794,7 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
         const std::string filename(result_.sourceManager->getFileName(location));
         if (filename.empty())
             return;
-        std::error_code ec;
-        const auto relative = std::filesystem::relative(filename, std::filesystem::current_path(), ec);
-        const auto path = !ec && !relative.empty() ? relative.generic_string() : filename;
-        out << ", \"" << prefix << "_file\": \"" << jsonEscape(path) << "\"";
+        out << ", \"" << prefix << "_file\": \"" << jsonEscape(commoncli::reportPath(filename)) << "\"";
         out << ", \"" << prefix << "_line\": " << result_.sourceManager->getLineNumber(location);
         out << ", \"" << prefix << "_column\": " << result_.sourceManager->getColumnNumber(location);
     };
@@ -733,6 +828,8 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
         out << ", \"category\": \"" << categoryToString(c.category) << "\"";
         out << ", \"severity\": \"" << severityToString(c.severity) << "\"";
         out << ", \"sync_type\": \"" << syncTypeToString(c.sync_type) << "\"";
+        if (c.sync_stages)
+            out << ", \"sync_stages\": " << *c.sync_stages;
         writeSourceLocation("source", c.source_signal);
         writeSourceLocation("dest", c.dest_signal);
 
@@ -765,8 +862,20 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
 
         // Recommendation
         out << ", \"recommendation\": \"" << jsonEscape(c.recommendation) << "\"";
-        out << ", \"relationship\": \"" << jsonEscape(c.relationship) << "\"";
+        out << ", \"relationship\": \"" << jsonEscape(relationshipFor(c)) << "\"";
         out << ", \"rationale\": \"" << jsonEscape(c.rationale) << "\"";
+        if (c.waiver) {
+            const auto& w = *c.waiver;
+            out << ", \"waiver\": {\"id\": \"" << jsonEscape(w.id) << "\", \"source\": \""
+                << (w.inline_comment ? "inline_comment" : "waiver_file") << "\"";
+            if (!w.crossing.empty())
+                out << ", \"crossing\": \"" << jsonEscape(w.crossing) << "\"";
+            if (!w.pattern.empty())
+                out << ", \"pattern\": \"" << jsonEscape(w.pattern) << "\"";
+            out << ", \"reason\": \"" << jsonEscape(w.reason) << "\", \"owner\": \"" << jsonEscape(w.owner)
+                << "\", \"date\": \"" << jsonEscape(w.date) << "\", \"original_id\": \"" << jsonEscape(w.original_id)
+                << "\", \"original_category\": \"" << categoryToString(w.original_category) << "\"}";
+        }
         if (c.timing_basis_ns.has_value())
             out << ", \"timing_basis_ns\": " << c.timing_basis_ns.value();
         else
@@ -783,11 +892,20 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
         if (i + 1 < result_.crossings.size()) out << ",";
         out << "\n";
     }
-    out << "  ]\n";
+    out << "  ],\n";
+    // Waiver-file entries that matched nothing in this run (stale or mistyped).
+    out << "  \"unused_waivers\": [";
+    for (size_t i = 0; i < result_.unused_waivers.size(); ++i) {
+        const auto& w = result_.unused_waivers[i];
+        out << (i ? ", " : "") << "{\"waiver_id\": \"" << jsonEscape(w.id) << "\", \"crossing\": \""
+            << jsonEscape(w.crossing) << "\", \"pattern\": \"" << jsonEscape(w.pattern) << "\", \"reason\": \""
+            << jsonEscape(w.reason) << "\", \"owner\": \"" << jsonEscape(w.owner) << "\"}";
+    }
+    out << "]\n";
     out << "}\n";
 }
 
-void ReportGenerator::generateHTML(const std::filesystem::path& output_path, const std::string& top_module) const {
+bool ReportGenerator::generateHTML(const std::filesystem::path& output_path, const std::string& top_module) const {
     std::ostringstream json;
     writeJSON(json);
     std::string embedded = json.str();
@@ -829,12 +947,17 @@ void ReportGenerator::generateHTML(const std::filesystem::path& output_path, con
     replaceAll("{{TOP_MODULE}}", title);
     replaceAll("{{JSON_DATA}}", embedded);
     std::ofstream out(output_path);
+    if (!out.is_open())
+        return false;
     out << html;
+    return finishWrite(out);
 }
 
-void ReportGenerator::generateSDC(const std::filesystem::path& output_path) const {
+bool ReportGenerator::generateSDC(const std::filesystem::path& output_path) const {
     std::ofstream out(output_path);
-    out << "# Auto-generated CDC constraints by sv-cdccheck\n";
+    if (!out.is_open())
+        return false;
+    out << "# Auto-generated CDC constraints by svlens cdc\n";
     out << "# " << result_.crossings.size() << " crossing(s)\n";
     out << "# No executable timing constraints are emitted. Review CDC structure,\n";
     out << "# cell/pin selectors, clock periods, and physical timing before using suggestions.\n\n";
@@ -861,6 +984,7 @@ void ReportGenerator::generateSDC(const std::filesystem::path& output_path) cons
                 << "; no timing exception is inferred.\n";
         }
     }
+    return finishWrite(out);
 }
 
 // Sanitize a hierarchical name into a SystemVerilog identifier. Used for
@@ -918,6 +1042,37 @@ static const std::string& svaResetPath(const ResetSignal& reset) {
     return reset.declared_path.empty() ? reset.hier_path : reset.declared_path;
 }
 
+// When a clock edge copies every bit of `stage` (FFNode::copy_conditions),
+// as an SVA expression of values sampled at that edge: empty for every edge,
+// nullopt when it cannot be stated. An alternative naming a path that is not
+// a safe expression is left out, which only narrows when the check applies.
+static std::optional<std::string> svaCopyCondition(const FFNode& stage) {
+    std::vector<std::string> alternatives;
+    for (const auto& levels : stage.copy_conditions) {
+        if (levels.empty())
+            return std::string{};
+        std::string all;
+        bool safe = true;
+        for (const auto& level : levels) {
+            std::string signal;
+            safe = svaExpressionSafe(level.path, signal);
+            if (!safe)
+                break;
+            all += (all.empty() ? "" : " && ") + (level.high ? signal : "!" + signal);
+        }
+        if (safe)
+            alternatives.push_back(std::move(all));
+    }
+    if (alternatives.empty())
+        return std::nullopt;
+    if (alternatives.size() == 1)
+        return alternatives.front();
+    std::string any;
+    for (const auto& alternative : alternatives)
+        any += (any.empty() ? "(" : " || (") + alternative + ")";
+    return "(" + any + ")";
+}
+
 static std::vector<std::string> svaUniqueIds(const std::vector<CrossingReport>& crossings) {
     std::vector<std::string> names;
     names.reserve(crossings.size());
@@ -936,12 +1091,18 @@ static std::vector<std::string> svaUniqueIds(const std::vector<CrossingReport>& 
 static std::optional<SvaSyncAssertion> svaSyncAssertion(const AnalysisResult& result, const CrossingReport& crossing,
                                                         const std::string& safe_id) {
     if ((crossing.category != ViolationCategory::Info && crossing.category != ViolationCategory::Caution) ||
-        (crossing.sync_type != SyncType::TwoFF && crossing.sync_type != SyncType::ThreeFF) || !crossing.dest_domain ||
-        !crossing.dest_domain->source)
+        !isFlopChainSync(crossing.sync_type) || !crossing.dest_domain || !crossing.dest_domain->source)
         return std::nullopt;
 
+    // The chain's counted length: sync_stages, or the length a two_ff or
+    // three_ff label implies when no count was recorded.
+    const int defaultStages = crossing.sync_type == SyncType::TwoFF     ? 2
+                              : crossing.sync_type == SyncType::ThreeFF ? 3
+                                                                        : 0;
+    const size_t stageCount = static_cast<size_t>(std::max(crossing.sync_stages.value_or(defaultStages), 0));
+    if (stageCount < 2)
+        return std::nullopt;
     SvaSyncAssertion assertion;
-    assertion.label = "cdc_" + safe_id + (crossing.sync_type == SyncType::TwoFF ? "_2ff" : "_3ff");
 
     const FFNode* first = nullptr;
     for (const auto& ff : result.ff_nodes) {
@@ -967,60 +1128,61 @@ static std::optional<SvaSyncAssertion> svaSyncAssertion(const AnalysisResult& re
         return next;
     };
 
-    const FFNode* second = nextStage(first);
-    if (!second)
-        return std::nullopt;
-    std::vector<const FFNode*> stages{first, second};
-    if (crossing.sync_type == SyncType::ThreeFF) {
-        const FFNode* third = nextStage(second);
-        if (!third || third == first)
-            return std::nullopt;
-        stages.push_back(third);
-    }
-
+    // The assertion covers the counted chain up to the first stage it cannot
+    // state as a transfer: one that is not a pure capture (an enable, logic
+    // on the data, a later write overriding part of the copy), one whose
+    // copy depends on a condition svlens cannot state (a case item, a
+    // multi-bit or compound condition), a width change, a fan-out, an
+    // unnamed or unsafe path, or a loop back (a self-shift register's own
+    // edge, a ring). A synchronous reset or clear is stated: the transfer is
+    // checked on the edges where it is inactive (the antecedent), as the
+    // asynchronous reset disables the check. The stages before it still
+    // transfer, so they keep their check; fewer than two stages is none. The
+    // label always names the chain's length, so the id suffix never
+    // contradicts sync_stages; generateSVA() says in a comment when fewer
+    // stages are asserted.
     std::vector<std::string> resetConditions;
-    auto hasNonResetGuard = [](const FFNode& stage) {
-        auto leafName = [](std::string_view path) {
-            const auto dot = path.rfind('.');
-            return path.substr(dot == std::string_view::npos ? 0 : dot + 1);
-        };
-        for (const auto& guard : stage.capture_conditions) {
-            if (!stage.reset)
-                return true;
-            const auto& resetPath = stage.reset->hier_path;
-            const auto& declaredReset = svaResetPath(*stage.reset);
-            const auto resetLeaf = leafName(resetPath);
-            const auto declaredLeaf = leafName(declaredReset);
-            if (guard != resetPath && guard != declaredReset && guard != resetLeaf && guard != declaredLeaf)
-                return true;
-        }
-        return false;
-    };
-    for (size_t i = 1; i < stages.size(); ++i) {
-        if (stages[i - 1]->declared_path.empty() || stages[i]->declared_path.empty() || stages[i]->width <= 0 ||
-            stages[i - 1]->width != stages[i]->width || hasNonResetGuard(*stages[i]))
-            return std::nullopt;
-        std::string prior;
-        std::string current;
-        if (!svaExpressionSafe(svaSignalPath(*stages[i - 1]), prior) ||
-            !svaExpressionSafe(svaSignalPath(*stages[i]), current))
-            return std::nullopt;
-        assertion.stage_pairs.emplace_back(std::move(prior), std::move(current));
-
-        if (stages[i]->reset) {
-            std::string reset;
-            if (!svaExpressionSafe(svaResetPath(*stages[i]->reset), reset))
-                return std::nullopt;
-            const std::string active =
-                stages[i]->reset->polarity == ResetSignal::Polarity::ActiveLow ? "!" + reset : reset;
+    std::vector<std::string> copyConditions;
+    const FFNode* prior = first;
+    std::vector<const FFNode*> stages{first};
+    while (stages.size() < stageCount) {
+        const FFNode* next = nextStage(prior);
+        if (!next || std::find(stages.begin(), stages.end(), next) != stages.end() || next->declared_path.empty() ||
+            next->width <= 0 || prior->width != next->width || !next->plain_capture)
+            break;
+        const auto copies = svaCopyCondition(*next);
+        std::string priorExpr;
+        std::string nextExpr;
+        std::string reset;
+        if (!copies || !svaExpressionSafe(svaSignalPath(*prior), priorExpr) ||
+            !svaExpressionSafe(svaSignalPath(*next), nextExpr) ||
+            (next->reset && !svaExpressionSafe(svaResetPath(*next->reset), reset)))
+            break;
+        assertion.stage_pairs.emplace_back(std::move(priorExpr), std::move(nextExpr));
+        if (!copies->empty() &&
+            std::find(copyConditions.begin(), copyConditions.end(), *copies) == copyConditions.end())
+            copyConditions.push_back(*copies);
+        if (next->reset) {
+            const std::string active = next->reset->polarity == ResetSignal::Polarity::ActiveLow ? "!" + reset : reset;
             if (std::find(resetConditions.begin(), resetConditions.end(), active) == resetConditions.end())
                 resetConditions.push_back(active);
         }
+        stages.push_back(next);
+        prior = next;
     }
+    if (stages.size() < 2)
+        return std::nullopt;
+    assertion.chain_stages = stageCount;
+    assertion.label = "cdc_" + safe_id + "_" + std::to_string(stageCount) + "ff";
     for (size_t i = 0; i < resetConditions.size(); ++i) {
         if (i)
             assertion.disable_condition += " || ";
         assertion.disable_condition += resetConditions[i];
+    }
+    for (size_t i = 0; i < copyConditions.size(); ++i) {
+        if (i)
+            assertion.antecedent += " && ";
+        assertion.antecedent += copyConditions[i];
     }
     return assertion;
 }
@@ -1206,7 +1368,12 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
     if (!top_module.empty())
         out << "// Top:        " << top_module << "\n";
     out << "// Crossings:  " << result_.crossings.size() << "\n";
-    out << "// Note: 2FF/3FF assertions check sampled stage transfer only.\n";
+    out << "// Note: flop-chain (_<N>ff) assertions check sampled stage transfer only;\n";
+    out << "//       N is the chain's sync_stages. Where a stage cannot be stated as a\n";
+    out << "//       plain transfer, the stages before it are checked, as the comment\n";
+    out << "//       above that assertion says. Stages with a synchronous reset or\n";
+    out << "//       clear are checked on clock edges where it is inactive (the\n";
+    out << "//       antecedent before |=>).\n";
     out << "//       prim_fifo_async Gray assertions check pointer encoding only.\n";
     out << "//       prim_fifo_async transfer assertions check pointer hold without a transfer.\n";
     out << "//       prim_sync_reqack ACK assertions check an integration contract.\n";
@@ -1236,8 +1403,8 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
         out << "// Source    : " << c.source_signal << "  (" << src_clk << ")\n";
         out << "// Dest      : " << c.dest_signal   << "  (" << dst_clk << ")\n";
         out << "// Sync type : " << sync_type << "\n";
-        if (!c.waive_reason.empty())
-            out << "// Waiver    : " << c.waive_reason << "\n";
+        if (c.waiver)
+            out << "// Waiver    : " << waiverSummary(*c.waiver) << "\n";
         if (!c.rationale.empty())
             out << "// Rationale : " << c.rationale << "\n";
         out << "// ----------------------------------------------------------------\n";
@@ -1286,11 +1453,18 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
             const auto reqAckAssertion = svaReqAckAssertion(result_, c, id_safe);
             const auto dataHoldAssertion = svaReqAckDataAssertion(c, id_safe);
             if (stageAssertion) {
+                const size_t asserted = stageAssertion->stage_pairs.size() + 1;
+                if (asserted < stageAssertion->chain_stages)
+                    out << "// Checks stages 1-" << asserted << " of this " << stageAssertion->chain_stages
+                        << "-stage chain: stage " << asserted + 1
+                        << " cannot be stated as a plain transfer (an enable, logic on the data, a condition "
+                           "svlens cannot state, a width change, fan-out or an unnamed path).\n";
                 out << "property p_" << stageAssertion->label << ";\n";
                 out << "    @(posedge " << stageAssertion->clock << ")";
                 if (!stageAssertion->disable_condition.empty())
                     out << " disable iff (" << stageAssertion->disable_condition << ")";
-                out << "\n        1'b1 |=> (";
+                out << "\n        " << (stageAssertion->antecedent.empty() ? "1'b1" : stageAssertion->antecedent)
+                    << " |=> (";
                 for (size_t stage = 0; stage < stageAssertion->stage_pairs.size(); ++stage) {
                     if (stage)
                         out << " && ";
@@ -1347,7 +1521,11 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
             }
             if (!stageAssertion && !fifoAssertion && !fifoTransferAssertion && !reqAckAssertion && !dataHoldAssertion) {
                 if (c.sync_type != SyncType::None) {
-                    if (c.category == ViolationCategory::Info)
+                    // A mux_sync capture is recognized from its enable; the data hold it relies on is not checked.
+                    if (c.category == ViolationCategory::Info && c.sync_type == SyncType::MuxSync)
+                        out << "// Recognized mux_sync capture under a synchronized enable; the data hold until "
+                               "that enable is seen is not checked; no safe generic assertion for this record.\n";
+                    else if (c.category == ViolationCategory::Info)
                         out << "// Verified " << sync_type
                             << " synchronizer; no safe generic assertion for this record.\n";
                     else
@@ -1364,8 +1542,13 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
     return true;
 }
 
-void ReportGenerator::generateDOT(const std::filesystem::path& output_path) const {
+bool ReportGenerator::generateDOT(const std::filesystem::path& output_path) const {
     std::ofstream out(output_path);
+    if (!out.is_open())
+        return false;
+    out << "// Edge styles: red bold \"CDC\" = unsynchronized crossing (VIOLATION, or a cross-domain\n";
+    out << "// edge with no crossing record); orange dashed = CAUTION/CONVENTION (review);\n";
+    out << "// green = recognized synchronizer (INFO); gray dotted = waived.\n";
     out << "digraph CDC {\n";
     out << "  rankdir=LR;\n";
     out << "  node [shape=box, style=filled];\n\n";
@@ -1423,6 +1606,16 @@ void ReportGenerator::generateDOT(const std::filesystem::path& output_path) cons
 
     out << "\n";
 
+    // Crossing records keyed by "source\ndest" decide the edge style.
+    std::unordered_map<std::string, const CrossingReport*> crossingByEdge;
+    for (const auto& crossing : result_.crossings) {
+        const auto key = crossing.source_signal + "\n" + crossing.dest_signal;
+        auto [it, inserted] = crossingByEdge.emplace(key, &crossing);
+        // Keep the most severe record when several share an edge.
+        if (!inserted && crossing.category == ViolationCategory::Violation)
+            it->second = &crossing;
+    }
+
     // Emit edges
     for (auto& edge : result_.edges) {
         if (!edge.source || !edge.dest) continue;
@@ -1433,33 +1626,67 @@ void ReportGenerator::generateDOT(const std::filesystem::path& output_path) cons
         if (edge.source->domain && edge.dest->domain) {
             is_crossing = !edge.source->domain->isSameDomain(*edge.dest->domain);
         }
+        const auto record = crossingByEdge.find(edge.source->hier_path + "\n" + edge.dest->hier_path);
+        const CrossingReport* crossing = record == crossingByEdge.end() ? nullptr : record->second;
 
         out << "  " << src_id << " -> " << dst_id;
-        if (is_crossing) {
+        if (crossing) {
+            switch (crossing->category) {
+            case ViolationCategory::Violation:
+                out << " [color=red, penwidth=2.0, label=\"" << dotEscape("CDC") << "\"]";
+                break;
+            case ViolationCategory::Caution:
+            case ViolationCategory::Convention:
+                out << " [color=orange, style=dashed, label=\"" << dotEscape(crossing->id) << "\"]";
+                break;
+            case ViolationCategory::Info:
+                out << " [color=darkgreen, label=\""
+                    << dotEscape(crossing->sync_type == SyncType::None
+                                     ? std::string("synchronized")
+                                     : std::string("sync: ") + syncTypeToString(crossing->sync_type))
+                    << "\"]";
+                break;
+            case ViolationCategory::Waived:
+                out << " [color=gray50, style=dotted, label=\"" << dotEscape("waived") << "\"]";
+                break;
+            }
+        } else if (is_crossing) {
+            // No classification means no evidence of synchronization.
             out << " [color=red, penwidth=2.0, label=\"" << dotEscape("CDC") << "\"]";
         }
         out << ";\n";
     }
 
     out << "}\n";
+    return finishWrite(out);
 }
 
-void ReportGenerator::generateWaiverTemplate(const std::filesystem::path& output_path) const {
+bool ReportGenerator::generateWaiverTemplate(const std::filesystem::path& output_path, bool includeCautions) const {
     std::ofstream out(output_path);
+    if (!out.is_open())
+        return false;
+    out << "# svlens cdc waiver template: one entry per open finding.\n";
+    out << "# Fill in 'reason' (required; entries with an empty reason are rejected),\n";
+    out << "# delete entries you do not intend to waive, then pass the file with --waiver.\n";
     out << "waivers:\n";
     int waiver_num = 0;
     for (auto& c : result_.crossings) {
-        if (c.category != ViolationCategory::Violation)
+        const bool open =
+            c.category == ViolationCategory::Violation || (includeCautions && c.category == ViolationCategory::Caution);
+        if (!open)
             continue;
         waiver_num++;
         char id_buf[24];
         snprintf(id_buf, sizeof(id_buf), "WAIVE-%03d", waiver_num);
-        out << "  - id: " << id_buf << "\n";
+        out << "  - id: " << id_buf << "  # " << c.id << (c.rule.empty() ? "" : " " + c.rule) << "\n";
         out << "    crossing: \"" << c.source_signal << " -> " << c.dest_signal << "\"\n";
         out << "    reason: \"\"\n";
         out << "    owner: \"\"\n";
         out << "    date: \"\"\n";
     }
+    if (waiver_num == 0)
+        out << "  []\n";
+    return finishWrite(out);
 }
 
 } // namespace sv_cdccheck

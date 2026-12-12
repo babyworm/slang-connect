@@ -7,6 +7,7 @@
 #include "sv-cdccheck/ff_classifier.h"
 #include "sv-cdccheck/connectivity.h"
 #include "sv-cdccheck/crossing_detector.h"
+#include "CommonCli.h"
 
 #include <fstream>
 #include <filesystem>
@@ -192,7 +193,7 @@ TEST_CASE("JSON report contains sync_type field", "[report][json]") {
     CHECK(content.find("\"sync_type\": \"two_ff\"") != std::string::npos);
 }
 
-// ─── Task 2: Exit code cap at 255 ───
+// ─── Task 2: Exit code cap at 254 ───
 
 TEST_CASE("AnalysisResult: violation_count works correctly", "[report][exitcode]") {
     AnalysisResult result;
@@ -207,18 +208,22 @@ TEST_CASE("AnalysisResult: violation_count works correctly", "[report][exitcode]
     CHECK(result.violation_count() == 3);
 }
 
-TEST_CASE("Exit code cap: std::min caps at 255", "[exitcode]") {
-    // Verify the logic that main.cpp uses
-    CHECK(std::min(0, 255) == 0);
-    CHECK(std::min(100, 255) == 100);
-    CHECK(std::min(255, 255) == 255);
-    CHECK(std::min(256, 255) == 255);
-    CHECK(std::min(1000, 255) == 255);
+TEST_CASE("Exit code cap: finding counts saturate at 254, below the tool-error code", "[exitcode]") {
+    // svlens cdc returns commoncli::findingsExit(violations [+ cautions with
+    // --strict]); 255 is reserved for usage, input, compile and write errors,
+    // so a large finding count must never reach it.
+    CHECK(commoncli::kToolErrorExit == 255);
+    CHECK(commoncli::kMaxFindingsExit == 254);
+    CHECK(commoncli::findingsExit(0) == 0);
+    CHECK(commoncli::findingsExit(100) == 100);
+    CHECK(commoncli::findingsExit(254) == 254);
+    CHECK(commoncli::findingsExit(255) == 254);
+    CHECK(commoncli::findingsExit(300) == 254);
 }
 
 // ─── Task 3: --sync-stages and --strict ───
 
-TEST_CASE("SyncVerifier: required_stages=3 downgrades 2-FF to CAUTION", "[sync][stages]") {
+TEST_CASE("SyncVerifier: required_stages=3 makes a 2-FF chain a VIOLATION", "[sync][stages]") {
     auto compilation = compileSV(R"(
         module sync_2ff(
             input  logic clk_a, clk_b, rst_n, d
@@ -256,7 +261,8 @@ TEST_CASE("SyncVerifier: required_stages=3 downgrades 2-FF to CAUTION", "[sync][
         CHECK(found_info);
     }
 
-    // With required_stages=3, 2-FF should be CAUTION
+    // With required_stages=3, a 2-FF chain misses the requirement: VIOLATION
+    // (it used to be a CAUTION, which left the exit code at 0 without --strict).
     {
         auto comp2 = compileSV(R"(
             module sync_2ff_v2(
@@ -285,16 +291,16 @@ TEST_CASE("SyncVerifier: required_stages=3 downgrades 2-FF to CAUTION", "[sync][
         FullPipeline pipeline;
         pipeline.run(*comp2, 3);
 
-        bool found_caution = false;
+        bool found_short_chain = false;
         for (auto& c : pipeline.crossings) {
             if (c.sync_type == SyncType::TwoFF) {
-                CHECK(c.category == ViolationCategory::Caution);
+                CHECK(c.category == ViolationCategory::Violation);
                 CHECK(c.recommendation.find("2 stages") != std::string::npos);
-                CHECK(c.recommendation.find("3 required") != std::string::npos);
-                found_caution = true;
+                CHECK(c.recommendation.find("3 are required") != std::string::npos);
+                found_short_chain = true;
             }
         }
-        CHECK(found_caution);
+        CHECK(found_short_chain);
     }
 }
 

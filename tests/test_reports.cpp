@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include "AnalysisEngine.h"
 #include "JsonReport.h"
 #include "MarkdownReport.h"
 #include "CsvReport.h"
@@ -120,4 +121,19 @@ TEST_CASE("TableReport: formats output for terminal") {
     CHECK_THAT(table, ContainsSubstring("WIDTH_MISMATCH"));
     CHECK_THAT(table, ContainsSubstring("ERROR"));
     CHECK_THAT(table, ContainsSubstring("Bit-flow gaps: 1"));
+}
+
+TEST_CASE("TableReport: coupling lines are directed and count signals correctly", "[report][N9]") {
+    auto data = makeTestData();
+    auto back = data.graph.connections[0];
+    std::swap(back.source, back.dest);
+    data.graph.connections.push_back(back);                      // u_bus -> u_core: 1
+    data.graph.connections.push_back(data.graph.connections[0]); // u_core -> u_bus: 2
+    data.analysis = AnalysisEngine{}.analyze(data);
+    std::ostringstream out;
+    TableReportGenerator{}.generate(data, out);
+    const auto table = out.str();
+    CHECK_THAT(table, ContainsSubstring("u_core \xe2\x86\x92 u_bus    2 signals  (highest)"));
+    CHECK_THAT(table, ContainsSubstring("u_bus \xe2\x86\x92 u_core    1 signal\n"));
+    CHECK_THAT(table, !ContainsSubstring("\xe2\x86\x94"));
 }

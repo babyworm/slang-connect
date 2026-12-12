@@ -41,25 +41,17 @@ assert d.get('total_raw_delta', -1) == 0, f'expected 0 delta, got {d}'
 echo "PASS: --baseline same input"
 
 # ============================================================
-# Test 2: --fail-on-regression with different design => exit 2
+# Test 2: a baseline of another --top module is rejected (exit 255)
 # ============================================================
-# Use alias_only (small) as baseline, simple_cone (larger) as current
 "$SVLENS_BINARY" metrics tests/sv/metrics/alias_only.sv --top alias_only -o "$OUTDIR/base_small" >/dev/null 2>&1
 set +e
 "$SVLENS_BINARY" metrics "$SIMPLE" --top simple_cone -o "$OUTDIR/cur2" \
-  --baseline "$OUTDIR/base_small/metrics_report.json" --fail-on-regression >/dev/null 2>&1
+  --baseline "$OUTDIR/base_small/metrics_report.json" --fail-on-regression >/dev/null 2>"$OUTDIR/cur2.err"
 EXIT2=$?
 set -e
-# Different top modules => all roots are "new", regression count depends on implementation
-# Just verify baseline_diff section exists
-python3 -c "
-import json
-r = json.load(open('$OUTDIR/cur2/metrics_report.json'))
-assert 'baseline_diff' in r, 'baseline_diff section missing'
-assert 'total_raw_delta' in r['baseline_diff'], 'baseline_diff missing total_raw_delta'
-assert 'regressions' in r['baseline_diff'], 'baseline_diff missing regressions'
-" || { echo "FAIL: baseline diff section missing" >&2; exit 1; }
-echo "PASS: --fail-on-regression baseline_diff present"
+[ "$EXIT2" -eq 255 ] && grep -q -- "--top alias_only but this run uses --top simple_cone" "$OUTDIR/cur2.err" ||
+    { echo "FAIL: baseline of another --top: exit $EXIT2, $(cat "$OUTDIR/cur2.err")" >&2; exit 1; }
+echo "PASS: --baseline of another --top rejected"
 
 # ============================================================
 # Test 3: --topk limits root output
@@ -135,8 +127,9 @@ python3 -c "
 import json
 r = json.load(open('$OUTDIR/forlim/metrics_report.json'))
 kinds = [u['kind'] for u in r['unsupported']]
-# for_loop.sv may be seen as dynamic bounds or too_large depending on slang evaluation
-assert any(k.startswith('for_loop') for k in kinds), f'expected for_loop_* in unsupported, got {kinds}'
+# for_loop.sv runs 4 iterations: over a cap of 2 it is too large, not dynamic
+assert kinds == ['for_loop_too_large'], f'expected for_loop_too_large, got {kinds}'
+assert r['roots'][0]['approximate'] is True, r['roots']
 " || { echo "FAIL: --max-for-unroll cap" >&2; exit 1; }
 echo "PASS: --max-for-unroll cap"
 
@@ -149,7 +142,7 @@ import json
 r = json.load(open('$OUTDIR/ffp/metrics_report.json'))
 assert len(r['ff_paths']) >= 1, 'ff_paths should have entries'
 fp = r['ff_paths'][0]
-assert fp['provenance_level'] in ('hint_only', 'partial_slice', 'provenance_backed'), f'bad provenance: {fp}'
+assert fp['provenance_level'] in ('partial_slice', 'provenance_backed'), f'bad provenance: {fp}'
 assert fp['sync_type'] in ('combinational', 'direct', 'unknown'), f'bad sync_type: {fp}'
 assert isinstance(fp['path'], list), 'path should be a list'
 " || { echo "FAIL: ff_paths schema" >&2; exit 1; }
@@ -162,10 +155,11 @@ echo "PASS: ff_paths provenance/sync_type"
 python3 -c "
 import json
 r = json.load(open('$OUTDIR/hier/metrics_report.json'))
-# hierarchy_cone has sub_adder with assign sum=a+b, plus top assign result=added^0xFF
-# Should have nodes from submodule
-assert r['analysis']['raw_transform_count'] > 0 or len(r['roots']) > 0, 'hierarchy should produce analysis'
-assert r['summary']['outputs_analyzed'] >= 1, 'should have at least 1 output root'
+# hierarchy_cone has sub_adder with assign sum=a+b, plus top assign result=added^0xFF.
+# The result cone crosses the instance ports back to the primary inputs x and y.
+root = r['roots'][0]
+assert root['root_id'] == 'result' and root['raw_node_count'] == 7, root
+assert root['source_inputs'] == 2 and root['approximate'] is False, root
 " || { echo "FAIL: hierarchy traversal" >&2; exit 1; }
 echo "PASS: hierarchy traversal"
 
@@ -176,10 +170,10 @@ echo "PASS: hierarchy traversal"
 python3 -c "
 import json
 r = json.load(open('$OUTDIR/gen/metrics_report.json'))
-# generate_lanes has 4 lanes of XOR, should extract multiple nodes
-total = sum(1 for n in r.get('raw_graph', {}).get('nodes', []))
-# Even without --emit-raw-graph, analysis should show some transform count
-assert r['summary']['outputs_analyzed'] >= 1, 'should have output root'
+# generate_lanes has 4 lanes of XOR; each lane reads the parent's data_in/mask
+root = r['roots'][0]
+assert root['root_id'] == 'data_out' and root['raw_node_count'] == 16, root
+assert root['source_inputs'] == 2 and root['repeated_lane_group_count'] == 4, root
 " || { echo "FAIL: generate-for" >&2; exit 1; }
 echo "PASS: generate-for"
 
@@ -193,7 +187,9 @@ r = json.load(open('$OUTDIR/casem/metrics_report.json'))
 assert len(r['roots']) >= 1, 'should have roots'
 root = r['roots'][0]
 assert root['approximate'] == False, f'case_mux root should not be approximate, got {root}'
-assert root['raw_node_count'] > 0, 'case_mux should have transform nodes'
+# distinct constant items: one 4-input mux on sel + assign; sel is one of the 4 inputs
+assert root['raw_node_count'] == 2 and root['gate_cost_proxy'] == 72, root
+assert root['source_inputs'] == 4, root
 " || { echo "FAIL: case non-approximate" >&2; exit 1; }
 echo "PASS: case non-approximate"
 
@@ -378,5 +374,95 @@ assert 0 < cost('y_and') < cost('y_add') < cost('y_mul'), roots
 " || { echo "FAIL: gate cost proxy" >&2; exit 1; }
 echo "PASS: gate cost proxy"
 
+# ============================================================
+# Test 24: --format all writes json and md (same as both)
+# ============================================================
+"$SVLENS_BINARY" metrics "$SIMPLE" --top simple_cone -o "$OUTDIR/fmt_all" --format all >/dev/null 2>&1
+[ -f "$OUTDIR/fmt_all/metrics_report.json" ] || { echo "FAIL: --format all missing json" >&2; exit 1; }
+[ -f "$OUTDIR/fmt_all/metrics_report.md" ] || { echo "FAIL: --format all missing md" >&2; exit 1; }
+cmp -s "$OUTDIR/fmt_all/metrics_report.json" "$OUTDIR/both/metrics_report.json" ||
+    { echo "FAIL: --format all and both differ" >&2; exit 1; }
+echo "PASS: --format all"
+
+# ============================================================
+# Test 25: --topk trims roots only; summary/analysis describe the whole design
+# ============================================================
+DEEP="tests/sv/metrics/ff_deep_pipeline.sv"
+"$SVLENS_BINARY" metrics "$DEEP" --top ff_deep_pipeline -o "$OUTDIR/deep_full" --emit-cones >/dev/null 2>&1
+"$SVLENS_BINARY" metrics "$DEEP" --top ff_deep_pipeline -o "$OUTDIR/deep_top2" --topk 2 \
+    --emit-cones --format all >"$OUTDIR/deep_top2.out" 2>&1
+python3 - "$OUTDIR/deep_full/metrics_report.json" "$OUTDIR/deep_top2/metrics_report.json" <<'PY'
+import json, sys
+full = json.load(open(sys.argv[1]))
+top = json.load(open(sys.argv[2]))
+for key in ("outputs_analyzed", "ff_d_roots_analyzed", "cones_analyzed", "approximate_cones",
+            "unsupported_count"):
+    assert top["summary"][key] == full["summary"][key], (key, top["summary"], full["summary"])
+assert top["analysis"] == full["analysis"], (top["analysis"], full["analysis"])
+assert top["summary"]["roots_listed"] == 2 and top["summary"]["roots_truncated"] is True, top["summary"]
+assert full["summary"]["roots_listed"] == 4 and full["summary"]["roots_truncated"] is False, full["summary"]
+measured = {"max_depth": 65536, "max_for_unroll": 1024, "normalize_bit_lanes": True,
+            "lane_min_width": 2}
+assert top["options"] == {"roots": "all", "topk": 2, **measured}, top["options"]
+assert full["options"] == {"roots": "all", "topk": 0, **measured}, full["options"]
+# the three ff_d roots, named after their registers, tie at raw 2; ties
+# break by root_kind, then root_id
+assert [r["root_id"] for r in top["roots"]] == ["data_out", "s1_q"], top["roots"]
+assert [c["root_id"] for c in top["cone_detail"]] == ["data_out", "s1_q"], top["cone_detail"]
+PY
+grep -q "^Metrics analysis complete: 4 roots analyzed, .*reports list the top 2 (--topk 2)" \
+    "$OUTDIR/deep_top2.out" || { echo "FAIL: --topk stdout: $(cat "$OUTDIR/deep_top2.out")" >&2; exit 1; }
+grep -q "| Roots analyzed | 4 |" "$OUTDIR/deep_top2/metrics_report.md" || { echo "FAIL: md roots analyzed" >&2; exit 1; }
+grep -q "Top 2 of 4 roots" "$OUTDIR/deep_top2/metrics_report.md" || { echo "FAIL: md topk note" >&2; exit 1; }
+echo "PASS: --topk keeps design-level summary"
+
+# ============================================================
+# Test 26: --format md carries the baseline diff and says where cone/graph detail went
+# ============================================================
+"$SVLENS_BINARY" metrics tests/sv/metrics/alias_only.sv --top alias_only -o "$OUTDIR/md_base" >/dev/null 2>&1
+cat > "$OUTDIR/alias_grown.sv" <<'SV'
+module alias_only (
+    input  logic [7:0] data_in,
+    input  logic       valid_in,
+    output logic [7:0] data_out,
+    output logic       valid_out
+);
+    assign data_out  = data_in + 8'd1;
+    assign valid_out = valid_in;
+endmodule
+SV
+"$SVLENS_BINARY" metrics "$OUTDIR/alias_grown.sv" --top alias_only -o "$OUTDIR/md_diff" --format md \
+    --baseline "$OUTDIR/md_base/metrics_report.json" --emit-cones --emit-raw-graph \
+    >"$OUTDIR/md_diff.out" 2>"$OUTDIR/md_diff.err"
+MD="$OUTDIR/md_diff/metrics_report.md"
+[ ! -e "$OUTDIR/md_diff/metrics_report.json" ] || { echo "FAIL: --format md wrote json" >&2; exit 1; }
+grep -q "^## Baseline Diff" "$MD" || { echo "FAIL: md lacks baseline diff section" >&2; exit 1; }
+grep -q "| Regressions | 1 |" "$MD" || { echo "FAIL: md lacks regression count" >&2; exit 1; }
+grep -q "| data_out | output | regression | +" "$MD" || { echo "FAIL: md lacks regressed root" >&2; exit 1; }
+grep -q "^## Cone and Graph Detail" "$MD" || { echo "FAIL: md does not say where cone detail went" >&2; exit 1; }
+grep -q "rerun with --format all" "$MD" || { echo "FAIL: md detail hint" >&2; exit 1; }
+for flag in --emit-cones --emit-raw-graph; do
+    grep -q "^svlens metrics: warning: $flag" "$OUTDIR/md_diff.err" ||
+        { echo "FAIL: no warning for $flag with --format md" >&2; exit 1; }
+done
+"$SVLENS_BINARY" metrics "$SIMPLE" --top simple_cone -o "$OUTDIR/md_cones" --format all --emit-cones >/dev/null 2>&1
+grep -q "see \`metrics_report.json\` in this directory" "$OUTDIR/md_cones/metrics_report.md" ||
+    { echo "FAIL: md should point at the JSON cone detail" >&2; exit 1; }
+echo "PASS: --format md baseline diff and detail note"
+
+# ============================================================
+# Test 27: -q/--quiet writes reports but prints only the summary lines
+# ============================================================
+for q in -q --quiet; do
+    "$SVLENS_BINARY" metrics "$OUTDIR/alias_grown.sv" --top alias_only -o "$OUTDIR/quiet$q" --format all \
+        --baseline "$OUTDIR/md_base/metrics_report.json" $q >"$OUTDIR/quiet$q.out" 2>&1
+    [ -f "$OUTDIR/quiet$q/metrics_report.json" ] && [ -f "$OUTDIR/quiet$q/metrics_report.md" ] ||
+        { echo "FAIL: $q did not write reports" >&2; exit 1; }
+    [ "$(wc -l <"$OUTDIR/quiet$q.out")" -eq 2 ] || { echo "FAIL: $q stdout: $(cat "$OUTDIR/quiet$q.out")" >&2; exit 1; }
+    grep -q "^Metrics analysis complete:" "$OUTDIR/quiet$q.out" || { echo "FAIL: $q summary line" >&2; exit 1; }
+    grep -q "^Baseline comparison:" "$OUTDIR/quiet$q.out" || { echo "FAIL: $q baseline line" >&2; exit 1; }
+done
+echo "PASS: -q/--quiet"
+
 echo ""
-echo "PASS: all 23 metrics feature tests"
+echo "PASS: all 27 metrics feature tests"

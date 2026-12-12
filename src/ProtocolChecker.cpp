@@ -35,13 +35,11 @@ void ProtocolChecker::initProtocols() {
     {
         ProtocolDef axilite;
         axilite.name = "AXI4-Lite";
-        axilite.channels = {
-            {"AW", {"AWVALID", "AWREADY", "AWADDR"}, {}},
-            {"W",  {"WVALID", "WREADY", "WDATA", "WSTRB"}, {}},
-            {"B",  {"BVALID", "BREADY", "BRESP"}, {}},
-            {"AR", {"ARVALID", "ARREADY", "ARADDR"}, {}},
-            {"R",  {"RVALID", "RREADY", "RDATA", "RRESP"}, {}}
-        };
+        axilite.channels = {{"AW", {"AWVALID", "AWREADY", "AWADDR"}, {"AWPROT"}},
+                            {"W", {"WVALID", "WREADY", "WDATA", "WSTRB"}, {}},
+                            {"B", {"BVALID", "BREADY", "BRESP"}, {}},
+                            {"AR", {"ARVALID", "ARREADY", "ARADDR"}, {"ARPROT"}},
+                            {"R", {"RVALID", "RREADY", "RDATA", "RRESP"}, {}}};
         protocols_.push_back(std::move(axilite));
     }
 
@@ -81,21 +79,46 @@ void ProtocolChecker::initProtocols() {
 }
 
 bool ProtocolChecker::matchesSuffix(const std::string& portName, const std::string& signal) {
+    return busPrefix(portName, signal).has_value();
+}
+
+std::optional<std::string> ProtocolChecker::busPrefix(const std::string& portName, const std::string& signal) {
     if (portName.size() < signal.size())
-        return false;
+        return std::nullopt;
     // Case-insensitive suffix match
     std::string upperPort = portName;
     std::string upperSignal = signal;
     for (auto& c : upperPort) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
     for (auto& c : upperSignal) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
 
-    auto pos = upperPort.rfind(upperSignal);
-    if (pos == std::string::npos) return false;
-    if (pos + upperSignal.size() != upperPort.size()) return false;
+    const auto pos = upperPort.size() - upperSignal.size();
+    if (upperPort.compare(pos, std::string::npos, upperSignal) != 0)
+        return std::nullopt;
     // Must be at start or preceded by underscore separator
-    if (pos > 0 && upperPort[pos - 1] != '_') return false;
-    return true;
+    if (pos > 0 && upperPort[pos - 1] != '_')
+        return std::nullopt;
+    return portName.substr(0, pos);
 }
+
+namespace {
+
+// AXI4 signals that AXI4-Lite does not have. A bus carrying none of them
+// is checked as AXI4-Lite; a bus carrying any of them is checked as AXI4.
+// Checking both would report a complete AXI4-Lite bus as an incomplete
+// AXI4 bus, and report every partial AXI channel twice.
+const std::set<std::string>& axi4OnlySignals() {
+    static const std::set<std::string> signals = {
+        "AWLEN",   "AWSIZE", "AWBURST",  "AWID",   "AWLOCK", "AWCACHE", "AWQOS",   "AWREGION", "AWUSER",
+        "WLAST",   "WUSER",  "BID",      "BUSER",  "ARLEN",  "ARSIZE",  "ARBURST", "ARID",     "ARLOCK",
+        "ARCACHE", "ARQOS",  "ARREGION", "ARUSER", "RLAST",  "RID",     "RUSER"};
+    return signals;
+}
+
+bool isHandshake(const std::string& signal) {
+    return signal.ends_with("VALID") || signal.ends_with("READY");
+}
+
+} // namespace
 
 std::vector<Issue> ProtocolChecker::check(const ConnectionGraph& graph) const {
     std::vector<Issue> issues;
@@ -106,60 +129,61 @@ std::vector<Issue> ProtocolChecker::check(const ConnectionGraph& graph) const {
         instancePorts[port.instancePath].push_back(&port);
     }
 
-    // For each instance, check each protocol
     for (auto& [instPath, ports] : instancePorts) {
-        for (auto& proto : protocols_) {
-            for (auto& channel : proto.channels) {
-                std::vector<std::string> foundRequired;
-                std::vector<std::string> missingRequired;
+        // Split each instance's ports into buses by the prefix in front of
+        // the protocol signal name (m_axi_awvalid -> "m_axi_"), so two buses
+        // on one instance are judged apart. Per bus: signal -> port.
+        std::map<std::string, std::map<std::string, const PortInfo*>> buses;
+        for (auto& proto : protocols_)
+            for (auto& channel : proto.channels)
+                for (const auto* list : {&channel.required, &channel.optional})
+                    for (auto& sig : *list)
+                        for (auto* port : ports)
+                            if (auto prefix = busPrefix(port->portName, sig))
+                                buses[*prefix].emplace(sig, port);
 
-                for (auto& sig : channel.required) {
-                    bool found = false;
-                    for (auto* port : ports) {
-                        if (matchesSuffix(port->portName, sig)) {
-                            found = true;
-                            break;
+        for (auto& [prefix, signals] : buses) {
+            bool hasAxi4Only = false;
+            for (const auto& sig : axi4OnlySignals())
+                hasAxi4Only |= signals.contains(sig);
+
+            for (auto& proto : protocols_) {
+                if ((proto.name == "AXI4" && !hasAxi4Only) || (proto.name == "AXI4-Lite" && hasAxi4Only))
+                    continue;
+                for (auto& channel : proto.channels) {
+                    std::vector<std::string> foundRequired;
+                    std::vector<std::string> missingRequired;
+                    bool handshake = false;
+                    for (auto& sig : channel.required) {
+                        if (signals.contains(sig)) {
+                            foundRequired.push_back(sig);
+                            handshake |= isHandshake(sig);
+                        } else {
+                            missingRequired.push_back(sig);
                         }
                     }
-                    if (found) {
-                        foundRequired.push_back(sig);
-                    } else {
-                        missingRequired.push_back(sig);
-                    }
-                }
 
-                // Partial presence: some found, some missing
-                if (!foundRequired.empty() && !missingRequired.empty()) {
-                    // Build missing list string
+                    // Report a partial channel only with evidence that it is
+                    // meant to be one: a VALID/READY handshake or at least two
+                    // of its required signals. A lone data port such as
+                    // o_rdata is ordinary memory naming, not a broken bus.
+                    if (foundRequired.empty() || missingRequired.empty() || (!handshake && foundRequired.size() < 2))
+                        continue;
+
                     std::string missingStr;
                     for (size_t i = 0; i < missingRequired.size(); ++i) {
                         if (i > 0) missingStr += ", ";
                         missingStr += missingRequired[i];
                     }
 
-                    // Use the first matching port for location reference
-                    PortInfo refPort;
-                    refPort.instancePath = instPath;
-                    refPort.portName = foundRequired[0];
-                    refPort.direction = slang::ast::ArgumentDirection::In;
-                    refPort.width = 0;
-
-                    // Find actual port for better info
-                    for (auto* port : ports) {
-                        if (matchesSuffix(port->portName, foundRequired[0])) {
-                            refPort = *port;
-                            break;
-                        }
-                    }
-
                     Issue issue;
                     issue.type = Issue::Type::PROTOCOL_INCOMPLETE;
                     issue.severity = Issue::Severity::WARN;
-                    issue.port = refPort;
-                    issue.detail = fmt::format(
-                        "{} {} channel '{}': found {}/{} required signals, missing: {}",
-                        proto.name, instPath, channel.channelName,
-                        foundRequired.size(), channel.required.size(), missingStr);
+                    issue.port = *signals.at(foundRequired[0]);
+                    issue.detail = fmt::format("{} {} channel '{}'{}: found {}/{} required signals, missing: {}",
+                                               proto.name, instPath, channel.channelName,
+                                               prefix.empty() ? std::string{} : fmt::format(" (prefix '{}')", prefix),
+                                               foundRequired.size(), channel.required.size(), missingStr);
                     issues.push_back(std::move(issue));
                 }
             }

@@ -1,6 +1,8 @@
 #include "CdcRunnerUtils.h"
+#include "CommonCli.h"
 #include "InlineWaiver.h"
 
+#include "sv-cdccheck/ast_utils.h"
 #include "sv-cdccheck/clock_tree.h"
 #include "sv-cdccheck/sdc_parser.h"
 #include "sv-cdccheck/ff_classifier.h"
@@ -25,6 +27,7 @@
 #include <iostream>
 #include <limits>
 #include <optional>
+#include <sstream>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -168,8 +171,8 @@ void appendNamedReqackReviews(const slang::ast::Scope& scope, const std::string&
             const auto& array = member.as<slang::ast::GenerateBlockArraySymbol>();
             for (const auto* entry : array.entries)
                 if (entry && !entry->isUninstantiated)
-                    appendNamedReqackReviews(*entry, parentPath + "." + entry->getExternalName(), clocks, crossings,
-                                             sequence);
+                    appendNamedReqackReviews(*entry, parentPath + "." + sv_cdccheck::generateBlockName(*entry), clocks,
+                                             crossings, sequence);
         }
     }
 }
@@ -219,40 +222,256 @@ void annotateFifoTransferContracts(const slang::ast::Scope& scope, const std::st
             const auto& array = member.as<slang::ast::GenerateBlockArraySymbol>();
             for (const auto* entry : array.entries)
                 if (entry && !entry->isUninstantiated)
-                    annotateFifoTransferContracts(*entry, parentPath + "." + entry->getExternalName(), crossings);
+                    annotateFifoTransferContracts(*entry, parentPath + "." + sv_cdccheck::generateBlockName(*entry),
+                                                  crossings);
         }
     }
 }
 
 // Load a CDC YAML config: top-level `sync_cells: [...]` and
-// `glitch_free_mux_cells: [...]` lists. Missing keys are tolerated.
-// Errors are reported once and otherwise ignored so a bad config does
-// not block the run.
-void loadCdcConfigFile(const std::string& path,
-                      std::unordered_set<std::string>& mux_out,
-                      std::unordered_set<std::string>& sync_out)
-{
-    if (path.empty()) return;
-    try {
-        YAML::Node root = YAML::LoadFile(path);
-        if (root["glitch_free_mux_cells"]) {
-            for (const auto& v : root["glitch_free_mux_cells"])
-                mux_out.insert(v.as<std::string>());
-        }
-        if (root["sync_cells"]) {
-            for (const auto& v : root["sync_cells"])
-                sync_out.insert(v.as<std::string>());
-        }
-    } catch (const std::exception& ex) {
-        std::cerr << "svlens cdc: warning: could not parse --cdc-config: "
-                  << ex.what() << "\n";
+// `glitch_free_mux_cells: [...]` lists of module (definition) names. Both
+// keys are optional; anything else is an error naming the key. `empty` is
+// set for an empty document (0 bytes, comments only, '---'), which loads.
+bool loadCdcConfigFile(const std::string& path, std::unordered_set<std::string>& mux_out,
+                       std::unordered_set<std::string>& sync_out, std::string& error, bool& empty) {
+    empty = false;
+    std::ifstream file(path);
+    if (!file.is_open()) {
+        error = "cannot open file";
+        return false;
     }
+    std::stringstream content;
+    content << file.rdbuf();
+    YAML::Node root;
+    try {
+        root = YAML::Load(content.str());
+    } catch (const YAML::Exception& ex) {
+        error = "invalid YAML at line " + std::to_string(ex.mark.line + 1) + ": " + ex.msg;
+        return false;
+    }
+    if (!root || root.IsNull()) {
+        empty = true;
+        return true;
+    }
+    if (!root.IsMap()) {
+        error = "expected a mapping with 'sync_cells' and/or 'glitch_free_mux_cells' lists";
+        return false;
+    }
+    for (const auto& item : root) {
+        const auto key = item.first.as<std::string>("");
+        std::unordered_set<std::string>* target = nullptr;
+        if (key == "sync_cells")
+            target = &sync_out;
+        else if (key == "glitch_free_mux_cells")
+            target = &mux_out;
+        else {
+            error = "unknown key '" + key + "' (expected sync_cells, glitch_free_mux_cells)";
+            return false;
+        }
+        if (item.second.IsNull())
+            continue;
+        if (!item.second.IsSequence()) {
+            error = "'" + key + "' must be a list of module names";
+            return false;
+        }
+        for (const auto& value : item.second) {
+            const auto name = value.IsScalar() ? value.as<std::string>("") : std::string();
+            if (name.empty()) {
+                error = "'" + key + "' entries must be non-empty module names";
+                return false;
+            }
+            target->insert(name);
+        }
+    }
+    return true;
+}
+
+// Hierarchical paths of instances whose definition is a registered
+// synchronizer cell. Paths follow FFClassifier naming so destination FF paths
+// can be matched by prefix.
+void collectSyncCellInstances(const slang::ast::Scope& scope, const std::string& parentPath,
+                              const std::unordered_set<std::string>& cells, std::vector<std::string>& out) {
+    for (const auto& member : scope.members()) {
+        if (member.kind == slang::ast::SymbolKind::Instance) {
+            const auto& child = member.as<slang::ast::InstanceSymbol>();
+            const std::string path = parentPath + "." + std::string(child.name);
+            if (cells.contains(std::string(child.getDefinition().name))) {
+                out.push_back(path);
+                continue;
+            }
+            collectSyncCellInstances(child.body, path, cells, out);
+        } else if (member.kind == slang::ast::SymbolKind::GenerateBlock) {
+            const auto& block = member.as<slang::ast::GenerateBlockSymbol>();
+            if (block.isUninstantiated)
+                continue;
+            const std::string name = block.getExternalName();
+            collectSyncCellInstances(block, name.empty() ? parentPath : parentPath + "." + name, cells, out);
+        } else if (member.kind == slang::ast::SymbolKind::GenerateBlockArray) {
+            const auto& array = member.as<slang::ast::GenerateBlockArraySymbol>();
+            for (const auto* entry : array.entries) {
+                if (!entry || entry->isUninstantiated)
+                    continue;
+                collectSyncCellInstances(*entry, parentPath + "." + sv_cdccheck::generateBlockName(*entry), cells, out);
+            }
+        }
+    }
+}
+
+bool sameFile(const fs::path& a, const fs::path& b) {
+    std::error_code ec;
+    if (fs::exists(a, ec) && fs::exists(b, ec))
+        return fs::equivalent(a, b, ec);
+    const auto left = fs::weakly_canonical(a, ec);
+    if (ec)
+        return false;
+    const auto right = fs::weakly_canonical(b, ec);
+    return !ec && left == right;
+}
+
+std::string domainName(const sv_cdccheck::ClockDomain* domain) {
+    return domain ? domain->canonical_name : std::string();
+}
+
+void printFindingLine(const sv_cdccheck::CrossingReport& c) {
+    std::cout << c.id;
+    if (!c.rule.empty())
+        std::cout << " [" << c.rule << "]";
+    std::cout << " " << c.source_signal;
+    if (c.source_domain)
+        std::cout << " (" << domainName(c.source_domain) << ")";
+    std::cout << " -> " << c.dest_signal;
+    if (c.dest_domain)
+        std::cout << " (" << domainName(c.dest_domain) << ")";
+    std::cout << "\n";
+}
+
+// ifstream opens a directory on Linux and then reads nothing, so without
+// this check a directory given as an input file loads like an empty file.
+bool rejectDirectoryInput(const char* option, const std::string& path) {
+    std::error_code ec;
+    if (path.empty() || !fs::is_directory(path, ec))
+        return true;
+    std::cerr << "svlens cdc: error: " << option << " '" << path << "': not a regular file (it is a directory)\n";
+    return false;
+}
+
+// The parser reports every command it reads: as a constraint, a skip count,
+// or a warning. Nothing at all means the file held no command.
+bool holdsNoSdcCommand(const sv_cdccheck::SdcConstraints& sdc) {
+    return sdc.clocks.empty() && sdc.generated_clocks.empty() && sdc.clock_groups.empty() && sdc.false_paths.empty() &&
+           sdc.max_delays.empty() && sdc.warnings.empty() && sdc.skipped_clock_groups == 0 &&
+           sdc.skipped_max_delays == 0;
 }
 
 } // namespace
 
-sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compilation,
-                                                  const CdcCliOptions& opts) {
+bool checkCdcOptionValues(const CdcCliOptions& opts) {
+    if (!opts.parseError.empty()) {
+        std::cerr << "svlens cdc: error: " << opts.parseError << "\n";
+        return false;
+    }
+    const std::vector<std::string> formats = {"md", "json", "html", "sdc", "waiver", "all"};
+    if (std::find(formats.begin(), formats.end(), opts.format) == formats.end()) {
+        std::cerr << "svlens cdc: error: " << commoncli::invalidChoiceError("--format", opts.format, formats) << "\n";
+        return false;
+    }
+    // The parser rejects these already; this guards options built in code.
+    if (opts.syncStages < 2) {
+        std::cerr << "svlens cdc: error: --sync-stages requires an integer >= 2, got '" << opts.syncStages << "'\n";
+        return false;
+    }
+    return true;
+}
+
+bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs) {
+    inputs.safeMuxCells = defaultSafeMuxCells();
+    inputs.safeSyncCells = defaultSafeSyncCells();
+    for (const auto& name : opts.userGlitchFreeMuxCells)
+        inputs.safeMuxCells.insert(name);
+    for (const auto& name : opts.userSyncCells)
+        inputs.safeSyncCells.insert(name);
+
+    if (!rejectDirectoryInput("--cdc-config", opts.cdcConfigFile) || !rejectDirectoryInput("--sdc", opts.sdcFile) ||
+        !rejectDirectoryInput("--clock-yaml", opts.clockYamlFile) || !rejectDirectoryInput("--waiver", opts.waiverFile))
+        return false;
+
+    // Emptiness is judged from what the loader read, never by opening the
+    // path again: a pipe or process substitution can be read only once.
+    if (!opts.cdcConfigFile.empty()) {
+        std::string error;
+        bool empty = false;
+        if (!loadCdcConfigFile(opts.cdcConfigFile, inputs.safeMuxCells, inputs.safeSyncCells, error, empty)) {
+            std::cerr << "svlens cdc: error: --cdc-config '" << opts.cdcConfigFile << "': " << error << "\n";
+            return false;
+        }
+        // Only adds to the built-in cell lists, so an empty file changes
+        // nothing; warn rather than stop.
+        if (empty)
+            std::cerr << "svlens cdc: warning: --cdc-config '" << opts.cdcConfigFile
+                      << "': the file is empty or holds only comments (an empty YAML document); only the "
+                         "built-in and command-line cell lists apply\n";
+    }
+
+    if (!opts.sdcFile.empty()) {
+        auto sdc = sv_cdccheck::SdcParser::parse(opts.sdcFile);
+        if (!sdc.error.empty()) {
+            std::cerr << "svlens cdc: error: --sdc '" << opts.sdcFile << "': " << sdc.error << "\n";
+            return false;
+        }
+        // Without SDC, clocks are inferred from the design as usual.
+        if (holdsNoSdcCommand(sdc))
+            std::cerr << "svlens cdc: warning: --sdc '" << opts.sdcFile
+                      << "': the file is empty or holds only comments (no SDC command); no SDC constraints "
+                         "are applied\n";
+        inputs.sdc = std::move(sdc);
+    }
+
+    if (!opts.clockYamlFile.empty()) {
+        sv_cdccheck::ClockYamlParser parser;
+        if (!parser.loadFile(opts.clockYamlFile)) {
+            std::cerr << "svlens cdc: error: --clock-yaml '" << opts.clockYamlFile << "': " << parser.error() << "\n";
+            return false;
+        }
+        inputs.clockYaml = std::move(parser);
+    }
+
+    // Like --clock-yaml (and conn's --waiver), the loader rejects an empty
+    // document: a gating input must not silently become "no waivers".
+    if (!opts.waiverFile.empty() && !inputs.waivers.loadFile(opts.waiverFile)) {
+        std::cerr << "svlens cdc: error: --waiver '" << opts.waiverFile << "': " << inputs.waivers.error() << "\n";
+        return false;
+    }
+    return true;
+}
+
+bool prepareCdcOutputs(const CdcCliOptions& opts) {
+    auto ensureDirectory = [](const fs::path& dir, const std::string& what) {
+        if (dir.empty())
+            return true;
+        std::error_code ec;
+        fs::create_directories(dir, ec);
+        if (ec || !fs::is_directory(dir)) {
+            std::cerr << "svlens cdc: error: cannot create " << what << " '" << dir.string()
+                      << "': " << (ec ? ec.message() : std::string("a file with that name exists")) << "\n";
+            return false;
+        }
+        return true;
+    };
+    if (const auto error = commoncli::createOutputDirectory(opts.outputDir); !error.empty()) {
+        std::cerr << "svlens cdc: error: " << error << "\n";
+        return false;
+    }
+    if (!opts.dumpGraphFile.empty() &&
+        !ensureDirectory(fs::path(opts.dumpGraphFile).parent_path(), "--dump-graph directory"))
+        return false;
+    if (!opts.svaOutputFile.empty() &&
+        !ensureDirectory(fs::path(opts.svaOutputFile).parent_path(), "--emit-sva directory"))
+        return false;
+    return true;
+}
+
+sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compilation, const CdcCliOptions& opts,
+                                                  const CdcInputs& inputs) {
     compilation.getRoot();
     compilation.getAllDiagnostics();
 
@@ -262,28 +481,23 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     sv_cdccheck::ClockDatabase clockDb;
     sv_cdccheck::ClockTreeAnalyzer clockAnalyzer(compilation, clockDb);
 
-    // Build the safe-cell registry: built-in defaults ∪ --sync-cell /
-    // --glitch-free-mux-cell flags ∪ contents of --cdc-config YAML.
-    {
-        std::unordered_set<std::string> safe_mux = defaultSafeMuxCells();
-        std::unordered_set<std::string> safe_sync = defaultSafeSyncCells();
-        for (auto& n : opts.userGlitchFreeMuxCells) safe_mux.insert(n);
-        for (auto& n : opts.userSyncCells) safe_sync.insert(n);
-        loadCdcConfigFile(opts.cdcConfigFile, safe_mux, safe_sync);
-        clockAnalyzer.setSafeMuxCells(safe_mux);
-        clockAnalyzer.setSafeSyncCells(safe_sync);
-        if (opts.verbose) {
-            std::cout << "  Safe glitch-free mux cells: " << safe_mux.size() << "\n";
-            std::cout << "  Safe sync cells: " << safe_sync.size() << "\n";
-        }
+    // Glitch-free mux registry: built-in defaults ∪ --glitch-free-mux-cell ∪
+    // --cdc-config. Synchronizer cells are resolved to instances below.
+    clockAnalyzer.setSafeMuxCells(inputs.safeMuxCells);
+    if (opts.verbose) {
+        std::cout << "  Safe glitch-free mux cells: " << inputs.safeMuxCells.size() << "\n";
+        std::cout << "  Safe sync cells: " << inputs.safeSyncCells.size() << "\n";
     }
 
     std::vector<sv_cdccheck::SdcFalsePath> sdcFalsePaths;
     std::vector<sv_cdccheck::SdcMaxDelay> sdcMaxDelays;
-    if (!opts.sdcFile.empty()) {
+    if (inputs.sdc) {
+        const auto& sdc = *inputs.sdc;
         if (opts.verbose)
             std::cout << "  Loading SDC: " << opts.sdcFile << "\n";
-        auto sdc = sv_cdccheck::SdcParser::parse(opts.sdcFile);
+        for (const auto& warning : sdc.warnings)
+            std::cerr << "svlens cdc: warning: " << opts.sdcFile << ":" << warning.line << ": " << warning.message
+                      << "\n";
         if (sdc.skipped_clock_groups)
             std::cerr << "svlens cdc: warning: skipped " << sdc.skipped_clock_groups
                       << " unsupported set_clock_groups command(s); CDC relationships may be incomplete\n";
@@ -293,21 +507,17 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         sdcFalsePaths = sdc.false_paths;
         sdcMaxDelays = sdc.max_delays;
         clockAnalyzer.loadSdc(sdc);
+        for (const auto& warning : clockAnalyzer.checkSdcTargets())
+            std::cerr << "svlens cdc: warning: " << opts.sdcFile << ":" << warning.line << ": " << warning.message
+                      << "\n";
     }
 
-    sv_cdccheck::ClockYamlParser clockYamlParser;
-    if (!opts.clockYamlFile.empty()) {
+    if (inputs.clockYaml) {
         if (opts.verbose)
             std::cout << "  Loading clock YAML: " << opts.clockYamlFile << "\n";
-        if (!clockYamlParser.loadFile(opts.clockYamlFile)) {
-            std::cerr << "svlens cdc: warning: could not load clock YAML file: "
-                      << opts.clockYamlFile << "\n";
-        } else {
-            clockYamlParser.applyTo(clockDb);
-            if (opts.verbose)
-                std::cout << "  Clock sources from YAML: "
-                          << clockYamlParser.getConfig().clock_sources.size() << "\n";
-        }
+        inputs.clockYaml->applyTo(clockDb);
+        if (opts.verbose)
+            std::cout << "  Clock sources from YAML: " << inputs.clockYaml->getConfig().clock_sources.size() << "\n";
     }
 
     clockAnalyzer.analyze();
@@ -325,6 +535,33 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
 
     auto classifier = std::make_unique<sv_cdccheck::FFClassifier>(compilation, clockDb);
     classifier->analyze();
+    if (inputs.clockYaml) {
+        // Domain groups may name clocks that only auto-detection discovers
+        // (a clock found only on a flop's event control, such as aclk, is
+        // registered by the flop classifier), so they are resolved again once
+        // every clock is known. Nothing before this reads relationships.
+        const auto known = clockDb.relationships.size();
+        const auto unresolved = inputs.clockYaml->applyTo(clockDb);
+        // applyTo re-adds pairs that already resolved on the first pass; the
+        // rest are declared pairs between auto-detected clocks. Those go first
+        // so the declaration wins over the relationship analyze() inferred.
+        std::vector<sv_cdccheck::DomainRelationship> merged;
+        for (size_t i = known; i < clockDb.relationships.size(); ++i) {
+            const auto& declared = clockDb.relationships[i];
+            const bool seen = std::any_of(clockDb.relationships.begin(), clockDb.relationships.begin() + known,
+                                          [&](const auto& existing) {
+                                              return existing.a == declared.a && existing.b == declared.b &&
+                                                     existing.relationship == declared.relationship;
+                                          });
+            if (!seen)
+                merged.push_back(declared);
+        }
+        merged.insert(merged.end(), clockDb.relationships.begin(), clockDb.relationships.begin() + known);
+        clockDb.relationships = std::move(merged);
+        for (const auto& name : unresolved)
+            std::cerr << "svlens cdc: warning: --clock-yaml '" << opts.clockYamlFile << "': domain group clock '"
+                      << name << "' matches no clock in the design; its relationships are ignored\n";
+    }
 
     if (!opts.quiet)
         std::cout << "  FFs detected: " << classifier->getFFNodes().size() << "\n";
@@ -359,11 +596,15 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
             r.id = "VIOLATION-CLKMUX-" + std::to_string(++ac05_counter);
             r.category = sv_cdccheck::ViolationCategory::Violation;
             r.severity = sv_cdccheck::Severity::High;
-            r.source_signal = ff->domain->source->origin_signal;
+            r.source_signal = !ff->clock_path.empty() ? ff->clock_path : ff->domain->source->origin_signal;
             r.dest_signal = ff->hier_path;
             r.dest_domain = ff->domain;
             r.sync_type = sv_cdccheck::SyncType::None;
             r.rule = "Ac_cdc05";
+            r.relationship = "not_applicable";
+            r.rationale = "The flop's clock net is driven by combinational logic (for example a clock mux), "
+                          "which can glitch. This is a single-clock structural finding, so no clock-pair "
+                          "relationship applies.";
             r.recommendation = "[Ac_cdc05] Flop clock is driven by a "
                 "combinational expression. Use a glitch-free clock mux "
                 "primitive (e.g. BUFGCTRL / ICG_MUX / prim_clock_mux2) "
@@ -374,9 +615,21 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         }
     }
 
+    // Only instances below a top qualify: a block-level run whose top happens
+    // to be named like a sync cell ('sync', 'sync_2ff', ...) is the design
+    // under review, not a trusted synchronizer.
+    std::vector<std::string> syncCellInstances;
+    for (const auto* top : compilation.getRoot().topInstances) {
+        if (top)
+            collectSyncCellInstances(top->body, std::string(top->name), inputs.safeSyncCells, syncCellInstances);
+    }
+    if (opts.verbose)
+        std::cout << "  Sync cell instances: " << syncCellInstances.size() << "\n";
+
     sv_cdccheck::SyncVerifier verifier(crossings, classifier->getFFNodes(),
                                        connectivity.getEdges(), &clockDb);
     verifier.setRequiredStages(opts.syncStages);
+    verifier.setSyncCellInstances(std::move(syncCellInstances));
     verifier.analyze();
 
     // Record the clock boundary of a named req/ack primitive even when its
@@ -390,31 +643,64 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         }
     }
 
-    sv_cdccheck::WaiverManager waiverMgr;
-    if (!opts.waiverFile.empty()) {
-        if (opts.verbose)
-            std::cout << "  Loading waivers: " << opts.waiverFile << "\n";
-        if (!waiverMgr.loadFile(opts.waiverFile)) {
-            std::cerr << "svlens cdc: warning: could not load waiver file: "
-                      << opts.waiverFile << "\n";
-        } else if (opts.verbose) {
-            std::cout << "  Waivers loaded: " << waiverMgr.getWaivers().size() << "\n";
-        }
+    // Each phase numbers the records it makes or reclassifies, so a crossing
+    // that sync verification turned from VIOLATION-1 into INFO-1 left a gap and
+    // the only violation could read VIOLATION-3. Number each id series
+    // (VIOLATION-, CAUTION-REQACK-, ...) anew in report order.
+    std::unordered_map<std::string, int> idSequence;
+    for (auto& c : crossings) {
+        const auto dash = c.id.rfind('-');
+        if (dash == std::string::npos)
+            continue;
+        const auto series = c.id.substr(0, dash + 1);
+        c.id = series + std::to_string(++idSequence[series]);
     }
 
+    // Apply waivers. A waived crossing keeps its original id and category in
+    // its waiver record and is renumbered WAIVED-n so no report lists it as an
+    // open VIOLATION-n.
+    const auto& waivers = inputs.waivers.getWaivers();
+    if (opts.verbose && !opts.waiverFile.empty())
+        std::cout << "  Waivers loaded: " << waivers.size() << "\n";
+    std::vector<bool> waiverUsed(waivers.size(), false);
     svlens::InlineWaiver inlineWaiver;
     std::unordered_map<std::string, slang::SourceLocation> ffLocations;
     for (const auto& ff : classifier->getFFNodes())
         ffLocations.emplace(ff->hier_path, ff->location);
+    int waivedSequence = 0;
     for (auto& c : crossings) {
-        bool waived = waiverMgr.isWaived(c.source_signal, c.dest_signal);
-        if (!waived) {
-            if (const auto it = ffLocations.find(c.dest_signal); it != ffLocations.end())
-                waived =
-                    inlineWaiver.matches(compilation.getSourceManager(), it->second, {c.rule}, c.dest_signal, true);
+        std::optional<sv_cdccheck::WaiverRecord> record;
+        // The first matching entry is the one recorded; every other entry
+        // that matches is still in use (shadowed, not stale).
+        if (const auto matches = inputs.waivers.findWaiverIndices(c.source_signal, c.dest_signal); !matches.empty()) {
+            for (const auto index : matches)
+                waiverUsed[index] = true;
+            const auto& w = waivers[matches.front()];
+            record = sv_cdccheck::WaiverRecord{w.id, w.crossing, w.pattern, w.reason, w.owner, w.date};
+        } else if (const auto it = ffLocations.find(c.dest_signal);
+                   it != ffLocations.end() &&
+                   inlineWaiver.matches(compilation.getSourceManager(), it->second, {c.rule}, c.dest_signal, true)) {
+            record = sv_cdccheck::WaiverRecord{};
+            record->inline_comment = true;
         }
-        if (waived)
-            c.category = sv_cdccheck::ViolationCategory::Waived;
+        if (!record)
+            continue;
+        record->original_id = c.id;
+        record->original_category = c.category;
+        c.category = sv_cdccheck::ViolationCategory::Waived;
+        c.id = "WAIVED-" + std::to_string(++waivedSequence);
+        c.waiver = std::move(record);
+    }
+
+    sv_cdccheck::AnalysisResult result;
+    for (size_t i = 0; i < waivers.size(); ++i) {
+        if (waiverUsed[i])
+            continue;
+        const auto& w = waivers[i];
+        result.unused_waivers.push_back(
+            sv_cdccheck::WaiverRecord{w.id, w.crossing, w.pattern, w.reason, w.owner, w.date});
+        std::cerr << "svlens cdc: warning: --waiver '" << opts.waiverFile << "': waiver " << w.id
+                  << " matched no crossing; remove it or update its crossing/pattern\n";
     }
 
     if (opts.ignoreGated) {
@@ -425,7 +711,6 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
                         crossings.end());
     }
 
-    sv_cdccheck::AnalysisResult result;
     result.sourceManager = compilation.getSourceManager();
     result.clock_db = std::move(clockDb);
     result.crossings = std::move(crossings);
@@ -434,39 +719,74 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     return result;
 }
 
-void emitCdcReports(const CdcCliOptions& opts,
-                    const sv_cdccheck::AnalysisResult& result) {
-    fs::create_directories(opts.outputDir);
+bool emitCdcReports(const CdcCliOptions& opts, const sv_cdccheck::AnalysisResult& result) {
+    auto writeFailed = [](const fs::path& path) {
+        std::cerr << "svlens cdc: error: cannot write '" << path.string()
+                  << "' (permission denied, disk full, or not a writable file)\n";
+        return false;
+    };
+
     bool svaWritten = false;
     if (!opts.svaOutputFile.empty()) {
         sv_cdccheck::ReportGenerator svaReport(result);
         svaWritten = svaReport.generateSVA(opts.svaOutputFile, opts.topModule);
-        if (!svaWritten) {
-            std::cerr << "svlens cdc: warning: failed to write --emit-sva file '" << opts.svaOutputFile
-                      << "' (parent directory missing or " << "permission denied); analysis result is unaffected.\n";
-        }
+        if (!svaWritten)
+            return writeFailed(opts.svaOutputFile);
     }
     sv_cdccheck::ReportGenerator report(result, svaWritten);
 
-    if (opts.format == "md" || opts.format == "all")
-        report.generateMarkdown(fs::path(opts.outputDir) / "cdc_report.md");
-    if (opts.format == "json" || opts.format == "all")
-        report.generateJSON(fs::path(opts.outputDir) / "cdc_report.json");
-    if (opts.format == "html" || opts.format == "all")
-        report.generateHTML(fs::path(opts.outputDir) / "cdc_report.html", opts.topModule);
-    if (opts.format == "sdc" || opts.format == "all")
-        report.generateSDC(fs::path(opts.outputDir) / "cdc_constraints.sdc");
-    if (opts.format == "waiver" || opts.format == "all")
-        report.generateWaiverTemplate(fs::path(opts.outputDir) / "cdc_waiver_template.yaml");
-    if (!opts.dumpGraphFile.empty())
-        report.generateDOT(opts.dumpGraphFile);
+    const fs::path dir(opts.outputDir);
+    const bool all = opts.format == "all";
+    if ((opts.format == "md" || all) && !report.generateMarkdown(dir / "cdc_report.md"))
+        return writeFailed(dir / "cdc_report.md");
+    if ((opts.format == "json" || all) && !report.generateJSON(dir / "cdc_report.json"))
+        return writeFailed(dir / "cdc_report.json");
+    if ((opts.format == "html" || all) && !report.generateHTML(dir / "cdc_report.html", opts.topModule))
+        return writeFailed(dir / "cdc_report.html");
+    if ((opts.format == "sdc" || all) && !report.generateSDC(dir / "cdc_constraints.sdc"))
+        return writeFailed(dir / "cdc_constraints.sdc");
+    if (opts.format == "waiver" || all) {
+        const auto templatePath = dir / "cdc_waiver_template.yaml";
+        if (!opts.waiverFile.empty() && sameFile(templatePath, opts.waiverFile)) {
+            // Never replace the reviewed waiver file this run just applied.
+            std::cerr << "svlens cdc: warning: not writing the waiver template over the --waiver file '"
+                      << opts.waiverFile << "'; keep reviewed waivers outside the output directory\n";
+        } else if (!report.generateWaiverTemplate(templatePath, opts.strict)) {
+            return writeFailed(templatePath);
+        }
+    }
+    if (!opts.dumpGraphFile.empty() && !report.generateDOT(opts.dumpGraphFile))
+        return writeFailed(opts.dumpGraphFile);
+    return true;
 }
 
 void printCdcSummary(const CdcCliOptions& opts,
                      const sv_cdccheck::AnalysisResult& result) {
-    if (opts.quiet)
-        return;
+    // Every mode lists the findings that set the exit code: VIOLATIONs, plus
+    // CAUTIONs with --strict.
+    std::vector<const sv_cdccheck::CrossingReport*> gating;
+    for (const auto& c : result.crossings) {
+        if (c.category == sv_cdccheck::ViolationCategory::Violation ||
+            (opts.strict && c.category == sv_cdccheck::ViolationCategory::Caution))
+            gating.push_back(&c);
+    }
 
+    if (opts.quiet) {
+        for (const auto* c : gating)
+            printFindingLine(*c);
+        std::cout << "svlens cdc: " << result.violation_count() << " violation(s), " << result.caution_count()
+                  << " caution(s), " << result.convention_count() << " convention(s), " << result.info_count()
+                  << " info, " << result.waived_count() << " waived\n";
+        return;
+    }
+
+    if (!gating.empty()) {
+        std::cout << "\n  === CDC Findings ===\n";
+        for (const auto* c : gating) {
+            std::cout << "  ";
+            printFindingLine(*c);
+        }
+    }
     std::cout << "\n  === CDC Summary ===\n";
     std::cout << "  VIOLATION:  " << result.violation_count() << "\n";
     std::cout << "  CAUTION:    " << result.caution_count() << "\n";
@@ -474,6 +794,19 @@ void printCdcSummary(const CdcCliOptions& opts,
     std::cout << "  INFO:       " << result.info_count() << "\n";
     std::cout << "  WAIVED:     " << result.waived_count() << "\n";
     std::cout << "\n  Reports written to: " << opts.outputDir << "/\n";
+}
+
+int runCdcWithInputs(slang::ast::Compilation& compilation, const CdcCliOptions& opts, const CdcInputs& inputs) {
+    if (!prepareCdcOutputs(opts))
+        return commoncli::kToolErrorExit;
+    auto result = analyzeCdcCompilation(compilation, opts, inputs);
+    if (!emitCdcReports(opts, result))
+        return commoncli::kToolErrorExit;
+    printCdcSummary(opts, result);
+    size_t findings = static_cast<size_t>(result.violation_count());
+    if (opts.strict)
+        findings += static_cast<size_t>(result.caution_count());
+    return commoncli::findingsExit(findings);
 }
 
 } // namespace cdccli

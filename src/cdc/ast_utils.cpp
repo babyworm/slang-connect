@@ -1,15 +1,23 @@
 #include "sv-cdccheck/ast_utils.h"
+#include "slice_writers.h"
 
 #include "slang/ast/expressions/MiscExpressions.h"
 #include "slang/ast/expressions/AssignmentExpressions.h"
+#include "slang/ast/expressions/CallExpression.h"
 #include "slang/ast/expressions/OperatorExpressions.h"
 #include "slang/ast/expressions/SelectExpressions.h"
 #include "slang/ast/expressions/ConversionExpression.h"
 #include "slang/ast/statements/MiscStatements.h"
 #include "slang/ast/statements/ConditionalStatements.h"
+#include "slang/ast/statements/LoopStatements.h"
+#include "slang/ast/EvalContext.h"
+#include "slang/ast/ASTVisitor.h"
+#include "slang/ast/symbols/BlockSymbols.h"
 #include "slang/ast/types/Type.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <string_view>
 
 namespace sv_cdccheck {
 
@@ -18,31 +26,57 @@ std::string extractSignalName(const slang::ast::Expression& expr) {
         auto& named = expr.as<slang::ast::NamedValueExpression>();
         return std::string(named.symbol.name);
     }
+    if (expr.kind == slang::ast::ExpressionKind::MemberAccess) {
+        const auto& member = expr.as<slang::ast::MemberAccessExpression>();
+        auto base = extractSignalName(member.value());
+        return base.empty() ? std::string{} : base + "." + std::string(member.member.name);
+    }
+    if (expr.kind == slang::ast::ExpressionKind::ElementSelect) {
+        const auto& value = expr.as<slang::ast::ElementSelectExpression>().value();
+        if (auto index = selectedIndices(expr, value)) {
+            auto base = extractSignalName(value);
+            if (!base.empty())
+                return base + "[" + std::to_string(index->left) + "]";
+        }
+    }
     return "";
 }
 
-// Like extractSignalName but resolves ElementSelect / RangeSelect to
-// the base register name (e.g. `b[0]` and `b[3:0]` both return "b").
-// Used for LHS assignment targets where a bit-select on a multi-bit
-// register still drives the FF as a whole, so the connectivity
-// tracker must record `b` as the FF target.
-static std::string extractLHSBaseName(const slang::ast::Expression& expr) {
+std::string generateBlockName(const slang::ast::GenerateBlockSymbol& block) {
+    // A loop entry's own external name is genblk<slot>, which every loop
+    // reuses, so two loops' entries would share one path.
+    if (!block.arrayIndex)
+        return block.getExternalName();
+    const auto& array = block.getParentScope()->asSymbol().as<slang::ast::GenerateBlockArraySymbol>();
+    return array.getExternalName() + "[" + block.arrayIndex->toString(slang::LiteralBase::Decimal, false) + "]";
+}
+
+// Keep a fixed row when the target is its member or a dynamically
+// selected part. Different rows may belong to different clock domains.
+static std::string extractLHSBaseName(const slang::ast::Expression& expr, bool keepRow = false) {
+    using EK = slang::ast::ExpressionKind;
     switch (expr.kind) {
-        case slang::ast::ExpressionKind::NamedValue:
-            return std::string(expr.as<slang::ast::NamedValueExpression>().symbol.name);
-        case slang::ast::ExpressionKind::MemberAccess: {
-            const auto& member = expr.as<slang::ast::MemberAccessExpression>();
-            auto base = extractLHSBaseName(member.value());
-            return base.empty() ? std::string{} : base + "." + std::string(member.member.name);
-        }
-        case slang::ast::ExpressionKind::ElementSelect:
-            return extractLHSBaseName(
-                expr.as<slang::ast::ElementSelectExpression>().value());
-        case slang::ast::ExpressionKind::RangeSelect:
-            return extractLHSBaseName(
-                expr.as<slang::ast::RangeSelectExpression>().value());
-        default:
-            return "";
+    case EK::NamedValue:
+        return std::string(expr.as<slang::ast::NamedValueExpression>().symbol.name);
+    case EK::MemberAccess: {
+        const auto& member = expr.as<slang::ast::MemberAccessExpression>();
+        auto base = extractLHSBaseName(member.value(), true);
+        return base.empty() ? std::string{} : base + "." + std::string(member.member.name);
+    }
+    case EK::ElementSelect: {
+        const auto& select = expr.as<slang::ast::ElementSelectExpression>();
+        auto base = extractLHSBaseName(select.value(), !select.selector().getConstant());
+        if (keepRow && !base.empty())
+            if (const auto index = selectedIndices(select, select.value()))
+                base += "[" + std::to_string(index->left) + "]";
+        return base;
+    }
+    case EK::RangeSelect: {
+        const auto& select = expr.as<slang::ast::RangeSelectExpression>();
+        return extractLHSBaseName(select.value(), !select.left().getConstant());
+    }
+    default:
+        return "";
     }
 }
 
@@ -61,6 +95,37 @@ static std::string extractMemberReferenceName(const slang::ast::Expression& expr
         return base.empty() ? std::string{} : base + "." + std::string(member.member.name);
     }
     return {};
+}
+
+std::span<const slang::ast::Expression* const> callReads(const slang::ast::CallExpression& call) {
+    // A function's result depends on its arguments: `mix(a, b)` reads a and
+    // b, and so do $signed(a) and $countones(a). A query about an argument's
+    // type or shape does not read its value.
+    if (call.isSystemCall()) {
+        static constexpr std::string_view kQueries[] = {"$bits",      "$size",       "$left",
+                                                        "$right",     "$low",        "$high",
+                                                        "$increment", "$dimensions", "$unpacked_dimensions",
+                                                        "$typename",  "$isunbounded"};
+        if (std::find(std::begin(kQueries), std::end(kQueries), call.getSubroutineName()) != std::end(kQueries))
+            return {};
+    }
+    return call.arguments();
+}
+
+std::span<const slang::ast::Expression* const> positionalOperands(const slang::ast::Expression& expr) {
+    using namespace slang::ast;
+    switch (expr.kind) {
+    case ExpressionKind::Concatenation:
+        return expr.as<ConcatenationExpression>().operands();
+    case ExpressionKind::SimpleAssignmentPattern:
+        return expr.as<SimpleAssignmentPatternExpression>().elements();
+    case ExpressionKind::StructuredAssignmentPattern:
+        return expr.as<StructuredAssignmentPatternExpression>().elements();
+    case ExpressionKind::ReplicatedAssignmentPattern:
+        return expr.as<ReplicatedAssignmentPatternExpression>().elements();
+    default:
+        return {};
+    }
 }
 
 void collectReferencedSignals(const slang::ast::Expression& expr,
@@ -119,12 +184,27 @@ void collectReferencedSignals(const slang::ast::Expression& expr,
             collectReferencedSignals(cond.right(), signals);
             return;
         }
-        case slang::ast::ExpressionKind::Concatenation: {
-            auto& concat = expr.as<slang::ast::ConcatenationExpression>();
-            for (auto* op : concat.operands())
-                collectReferencedSignals(*op, signals);
+        case slang::ast::ExpressionKind::Inside: {
+            const auto& inside = expr.as<slang::ast::InsideExpression>();
+            collectReferencedSignals(inside.left(), signals);
+            for (const auto* range : inside.rangeList())
+                collectReferencedSignals(*range, signals);
             return;
         }
+        case slang::ast::ExpressionKind::ValueRange: {
+            const auto& range = expr.as<slang::ast::ValueRangeExpression>();
+            collectReferencedSignals(range.left(), signals);
+            collectReferencedSignals(range.right(), signals);
+            return;
+        }
+        case slang::ast::ExpressionKind::SimpleAssignmentPattern:
+        case slang::ast::ExpressionKind::StructuredAssignmentPattern:
+        case slang::ast::ExpressionKind::ReplicatedAssignmentPattern:
+        case slang::ast::ExpressionKind::Concatenation:
+            for (const auto* op : positionalOperands(expr))
+                if (op)
+                    collectReferencedSignals(*op, signals);
+            return;
         case slang::ast::ExpressionKind::Replication: {
             // `{N{expr}}` -- the count is a constant in synthesizable
             // RTL, so the only signals come from the replicated body.
@@ -153,6 +233,11 @@ void collectReferencedSignals(const slang::ast::Expression& expr,
             collectReferencedSignals(conv.operand(), signals);
             return;
         }
+        case slang::ast::ExpressionKind::Call:
+            for (const auto* arg : callReads(expr.as<slang::ast::CallExpression>()))
+                if (arg)
+                    collectReferencedSignals(*arg, signals);
+            return;
         default:
             return;
     }
@@ -171,12 +256,11 @@ void collectReferencedSignals(const slang::ast::Expression& expr,
 // preventing stack exhaustion on adversarial input.
 static constexpr int kMaxConcatDepth = 64;
 
-static void splitConcatPair(
-    const slang::ast::Expression& lhs,
-    const slang::ast::Expression& rhs,
-    const std::function<void(std::string, std::vector<std::string>)>& emit,
-    int depth = 0)
-{
+using TargetEmit = std::function<void(std::string, std::vector<std::string>, const slang::ast::Expression&,
+                                      const slang::ast::Expression*)>;
+
+static void splitConcatPair(const slang::ast::Expression& lhs, const slang::ast::Expression& rhs,
+                            const TargetEmit& emit, int depth = 0) {
     if (depth >= kMaxConcatDepth) {
         // Adversarial input: stop recursing. Broadcast the full RHS
         // fanin to every leaf reachable in the LHS via the same
@@ -186,7 +270,7 @@ static void splitConcatPair(
         std::function<void(const slang::ast::Expression&)> broadcast =
             [&](const slang::ast::Expression& sub) {
                 if (std::string base = extractLHSBaseName(sub); !base.empty()) {
-                    emit(std::move(base), rhs_signals);
+                    emit(std::move(base), rhs_signals, sub, nullptr);
                     return;
                 }
                 if (sub.kind == slang::ast::ExpressionKind::Concatenation) {
@@ -203,7 +287,7 @@ static void splitConcatPair(
     if (std::string base = extractLHSBaseName(lhs); !base.empty()) {
         std::vector<std::string> rhs_signals;
         collectReferencedSignals(rhs, rhs_signals);
-        emit(std::move(base), std::move(rhs_signals));
+        emit(std::move(base), std::move(rhs_signals), lhs, &rhs);
         return;
     }
 
@@ -248,7 +332,7 @@ static void splitConcatPair(
     std::function<void(const slang::ast::Expression&)> broadcast_lhs =
         [&](const slang::ast::Expression& sub) {
             if (std::string base = extractLHSBaseName(sub); !base.empty()) {
-                emit(std::move(base), rhs_signals);
+                emit(std::move(base), rhs_signals, sub, nullptr);
                 return;
             }
             if (sub.kind == slang::ast::ExpressionKind::Concatenation) {
@@ -263,11 +347,134 @@ static void splitConcatPair(
     }
 }
 
+void splitAssignmentTargets(const slang::ast::AssignmentExpression& assign, const TargetEmit& emit) {
+    splitConcatPair(assign.left(), assign.right(), emit);
+}
+
 void splitAssignmentByLHS(
     const slang::ast::AssignmentExpression& assign,
     const std::function<void(std::string, std::vector<std::string>)>& emit)
 {
-    splitConcatPair(assign.left(), assign.right(), emit);
+    splitConcatPair(assign.left(), assign.right(),
+                    [&emit](std::string lhs_name, std::vector<std::string> rhs_signals, const slang::ast::Expression&,
+                            const slang::ast::Expression*) { emit(std::move(lhs_name), std::move(rhs_signals)); });
+}
+
+// The value of an index expression: its folded constant, or with `eval`
+// its value there (a bound loop variable counts).
+static slang::ConstantValue indexValue(const slang::ast::Expression& index, slang::ast::EvalContext* eval) {
+    if (eval)
+        return index.eval(*eval);
+    const auto* value = index.getConstant();
+    return value ? *value : slang::ConstantValue();
+}
+
+bool isPlainCopy(const slang::ast::Expression& expr, slang::ast::EvalContext* eval) {
+    using EK = slang::ast::ExpressionKind;
+    switch (expr.kind) {
+    case EK::NamedValue:
+    case EK::HierarchicalValue:
+        return true;
+    case EK::MemberAccess:
+        return isPlainCopy(expr.as<slang::ast::MemberAccessExpression>().value(), eval);
+    case EK::ElementSelect: {
+        const auto& select = expr.as<slang::ast::ElementSelectExpression>();
+        return indexValue(select.selector(), eval) && isPlainCopy(select.value(), eval);
+    }
+    case EK::Conversion: {
+        const auto& conversion = expr.as<slang::ast::ConversionExpression>();
+        return expr.type && conversion.operand().type &&
+               expr.type->getBitWidth() == conversion.operand().type->getBitWidth() &&
+               isPlainCopy(conversion.operand(), eval);
+    }
+    default:
+        return false;
+    }
+}
+
+std::optional<BitSpan> constantBitSpan(const slang::ast::Expression& expr, slang::ast::EvalContext* eval) {
+    using EK = slang::ast::ExpressionKind;
+    auto constantIndex = [eval](const slang::ast::Expression& index) -> std::optional<int32_t> {
+        const auto value = indexValue(index, eval);
+        if (!value.isInteger())
+            return std::nullopt;
+        return value.integer().as<int32_t>();
+    };
+    switch (expr.kind) {
+    case EK::NamedValue:
+    case EK::HierarchicalValue:
+    case EK::MemberAccess: {
+        if (!isPlainCopy(expr, eval) || !expr.type || !expr.type->isIntegral())
+            return std::nullopt;
+        const int64_t width = expr.type->getBitWidth();
+        return BitSpan{0, width, width};
+    }
+    case EK::ElementSelect:
+    case EK::RangeSelect: {
+        const auto& value = expr.kind == EK::ElementSelect ? expr.as<slang::ast::ElementSelectExpression>().value()
+                                                           : expr.as<slang::ast::RangeSelectExpression>().value();
+        const auto outer = constantBitSpan(value, eval);
+        if (!outer || !value.type || !value.type->hasFixedRange())
+            return std::nullopt;
+        const auto range = value.type->getFixedRange();
+        const int64_t elementWidth = outer->width / static_cast<int64_t>(range.width());
+        if (elementWidth <= 0)
+            return std::nullopt;
+        std::optional<int32_t> left;
+        std::optional<int32_t> right;
+        if (expr.kind == EK::ElementSelect) {
+            left = right = constantIndex(expr.as<slang::ast::ElementSelectExpression>().selector());
+        } else {
+            const auto& select = expr.as<slang::ast::RangeSelectExpression>();
+            if (select.getSelectionKind() != slang::ast::RangeSelectionKind::Simple)
+                return std::nullopt;
+            left = constantIndex(select.left());
+            right = constantIndex(select.right());
+        }
+        if (!left || !right || !range.containsPoint(*left) || !range.containsPoint(*right))
+            return std::nullopt;
+        const int64_t low = std::min(range.translateIndex(*left), range.translateIndex(*right));
+        const int64_t count = std::abs(static_cast<int64_t>(*left) - *right) + 1;
+        return BitSpan{outer->lsb + low * elementWidth, count * elementWidth, outer->total};
+    }
+    default:
+        return std::nullopt;
+    }
+}
+
+bool copiesUnchanged(const slang::ast::Expression& target, const slang::ast::Expression& rhs,
+                     slang::ast::EvalContext* eval) {
+    using EK = slang::ast::ExpressionKind;
+    if (target.kind == EK::NamedValue || target.kind == EK::MemberAccess)
+        return isPlainCopy(rhs, eval);
+    const slang::ast::Expression* source = &rhs;
+    while (source->kind == EK::Conversion) {
+        const auto& operand = source->as<slang::ast::ConversionExpression>().operand();
+        if (!source->type || !operand.type || source->type->getBitWidth() != operand.type->getBitWidth())
+            return false;
+        source = &operand;
+    }
+    const auto written = constantBitSpan(target, eval);
+    const auto read = constantBitSpan(*source, eval);
+    return written && read && *written == *read;
+}
+
+// Only adjacent statements in the same list can replace one another
+// here. A later write inside a branch or loop may never execute.
+static bool replacesWrite(const AssignInfo& first, const AssignInfo& next) {
+    using namespace slang::ast;
+    const auto* lhs = first.target->as_if<NamedValueExpression>();
+    const auto* rhs = next.target->as_if<NamedValueExpression>();
+    if (!lhs || !rhs || &lhs->symbol != &rhs->symbol || next.assignment->isCompound() ||
+        first.target != &first.assignment->left() || next.target != &next.assignment->left() ||
+        first.assignment->isNonBlocking() != next.assignment->isNonBlocking())
+        return false;
+    if (next.assignment->isNonBlocking())
+        return true;
+    bool readsPrior = false;
+    next.value->visit(
+        makeVisitor([&](auto&, const NamedValueExpression& ref) { readsPrior |= &ref.symbol == &lhs->symbol; }));
+    return !readsPrior;
 }
 
 void collectAssignments(const slang::ast::Statement& stmt,
@@ -277,15 +484,19 @@ void collectAssignments(const slang::ast::Statement& stmt,
             auto& exprStmt = stmt.as<slang::ast::ExpressionStatement>();
             auto& expr = exprStmt.expr;
             if (expr.kind == slang::ast::ExpressionKind::Assignment) {
-                splitAssignmentByLHS(
-                    expr.as<slang::ast::AssignmentExpression>(),
-                    [&assignments](std::string lhs_name,
-                                   std::vector<std::string> rhs_signals) {
-                        AssignInfo info;
-                        info.lhs_name = std::move(lhs_name);
-                        info.rhs_signals = std::move(rhs_signals);
-                        assignments.push_back(std::move(info));
-                    });
+                const auto& assignment = expr.as<slang::ast::AssignmentExpression>();
+                splitAssignmentTargets(assignment, [&assignments, &assignment](std::string lhs_name,
+                                                                               std::vector<std::string> rhs_signals,
+                                                                               const slang::ast::Expression& target,
+                                                                               const slang::ast::Expression* rhs) {
+                    AssignInfo info;
+                    info.lhs_name = std::move(lhs_name);
+                    info.rhs_signals = std::move(rhs_signals);
+                    info.target = &target;
+                    info.assignment = &assignment;
+                    info.value = rhs ? rhs : &assignment.right();
+                    assignments.push_back(std::move(info));
+                });
             }
             break;
         }
@@ -301,19 +512,301 @@ void collectAssignments(const slang::ast::Statement& stmt,
         }
         case slang::ast::StatementKind::List: {
             auto& list = stmt.as<slang::ast::StatementList>();
-            for (auto* child : list.list)
-                if (child) collectAssignments(*child, assignments);
+            bool adjacent = false;
+            for (auto* child : list.list) {
+                const size_t before = assignments.size();
+                if (child)
+                    collectAssignments(*child, assignments);
+                const bool single = child && child->kind == slang::ast::StatementKind::ExpressionStatement &&
+                                    assignments.size() == before + 1;
+                if (adjacent && single && replacesWrite(assignments[before - 1], assignments.back()))
+                    assignments.erase(assignments.end() - 2);
+                adjacent = single;
+            }
             break;
         }
         case slang::ast::StatementKind::Conditional: {
-            auto& cond = stmt.as<slang::ast::ConditionalStatement>();
+            const auto& cond = stmt.as<slang::ast::ConditionalStatement>();
+            if (cond.conditions.size() == 1 && !cond.conditions.front().pattern) {
+                const auto* value = cond.conditions.front().expr->getConstant();
+                if (value && (value->isTrue() || value->isFalse())) {
+                    if (value->isTrue())
+                        collectAssignments(cond.ifTrue, assignments);
+                    else if (cond.ifFalse)
+                        collectAssignments(*cond.ifFalse, assignments);
+                    break;
+                }
+            }
+            const auto start = assignments.size();
             collectAssignments(cond.ifTrue, assignments);
             if (cond.ifFalse)
                 collectAssignments(*cond.ifFalse, assignments);
+            for (size_t i = start; i < assignments.size(); ++i)
+                for (const auto& condition : cond.conditions)
+                    assignments[i].guards.push_back(condition.expr);
             break;
         }
+        case slang::ast::StatementKind::Case: {
+            const auto& cs = stmt.as<slang::ast::CaseStatement>();
+            // Matching depends on the selector and preceding item expressions.
+            std::vector<const slang::ast::Expression*> guards{&cs.expr};
+            auto collect = [&](const slang::ast::Statement& branch) {
+                const auto start = assignments.size();
+                collectAssignments(branch, assignments);
+                for (size_t i = start; i < assignments.size(); ++i)
+                    assignments[i].guards.insert(assignments[i].guards.end(), guards.begin(), guards.end());
+            };
+            for (const auto& item : cs.items) {
+                for (const auto* value : item.expressions)
+                    if (value && !value->getConstant())
+                        guards.push_back(value);
+                collect(*item.stmt);
+            }
+            if (cs.defaultCase)
+                collect(*cs.defaultCase);
+            break;
+        }
+        case slang::ast::StatementKind::ForLoop:
+            collectAssignments(stmt.as<slang::ast::ForLoopStatement>().body, assignments);
+            break;
+        case slang::ast::StatementKind::ForeachLoop:
+            collectAssignments(stmt.as<slang::ast::ForeachLoopStatement>().body, assignments);
+            break;
         default: break;
     }
+}
+
+std::vector<const slang::ast::ValueSymbol*> blockTemporaries(std::span<const AssignInfo> writes) {
+    using namespace slang::ast;
+    std::vector<const ValueSymbol*> locals;
+    for (const auto& write : writes) {
+        if (!write.assignment || write.assignment->isNonBlocking() || write.target->kind != ExpressionKind::NamedValue)
+            continue;
+        const auto& symbol = write.target->as<NamedValueExpression>().symbol;
+        const auto* scope = symbol.getParentScope();
+        if (scope && scope->asSymbol().kind == SymbolKind::StatementBlock &&
+            std::find(locals.begin(), locals.end(), &symbol) == locals.end())
+            locals.push_back(&symbol);
+    }
+    // Keep actual storage when the old value can be read before the
+    // first whole assignment, or a write might be skipped.
+    std::erase_if(locals, [&](const ValueSymbol* symbol) {
+        bool assigned = false;
+        bool read = false;
+        auto visitor = makeVisitor([&](auto&, const NamedValueExpression& ref) { read |= &ref.symbol == symbol; });
+        for (const auto& write : writes) {
+            if (!assigned) {
+                for (auto* guard : write.guards)
+                    guard->visit(visitor);
+                write.assignment->right().visit(visitor);
+                if (read)
+                    return true;
+            }
+            if (write.lhs_name != symbol->name)
+                continue;
+            if (write.assignment->isNonBlocking() || !write.guards.empty() || write.assignment->isCompound() ||
+                write.target->kind != ExpressionKind::NamedValue ||
+                &write.target->as<NamedValueExpression>().symbol != symbol)
+                return true;
+            assigned = true;
+        }
+        return !assigned;
+    });
+    return locals;
+}
+
+std::optional<slang::ConstantRange> selectedIndices(const slang::ast::Expression& select,
+                                                    const slang::ast::Expression& value) {
+    using namespace slang::ast;
+    if (!value.type || !value.type->hasFixedRange())
+        return std::nullopt;
+    if (!value.type->isIntegral()) {
+        const auto* row = value.type->getArrayElementType();
+        if (!row || !row->isIntegral())
+            return std::nullopt;
+    }
+    const auto range = value.type->getFixedRange();
+    auto index = [](const Expression& expr) -> std::optional<int32_t> {
+        const auto* value = expr.getConstant();
+        if (!value || !value->isInteger())
+            return std::nullopt;
+        return value->integer().as<int32_t>();
+    };
+    std::optional<slang::ConstantRange> result;
+    if (select.kind == ExpressionKind::ElementSelect) {
+        if (const auto bit = index(select.as<ElementSelectExpression>().selector()))
+            result = slang::ConstantRange(*bit, *bit);
+    } else {
+        const auto& part = select.as<RangeSelectExpression>();
+        const auto first = index(part.left());
+        const auto second = index(part.right());
+        if (!first || !second)
+            return std::nullopt;
+        const auto kind = part.getSelectionKind();
+        if (kind == RangeSelectionKind::Simple)
+            result = slang::ConstantRange(*first, *second);
+        else
+            result = slang::ConstantRange::getIndexedRange(*first, *second, range.isLittleEndian(),
+                                                           kind == RangeSelectionKind::IndexedUp);
+    }
+    return result && range.contains(*result) ? result : std::nullopt;
+}
+
+static const slang::ast::Expression& selectedBase(const slang::ast::Expression& target) {
+    return target.kind == slang::ast::ExpressionKind::ElementSelect
+               ? target.as<slang::ast::ElementSelectExpression>().value()
+               : target.as<slang::ast::RangeSelectExpression>().value();
+}
+
+void SliceWriters::record(const slang::ast::Scope& scope, const std::string& name,
+                          const slang::ast::Expression& target) {
+    using EK = slang::ast::ExpressionKind;
+    if (target.kind == EK::ElementSelect || target.kind == EK::RangeSelect) {
+        const auto& base = selectedBase(target);
+        // Generated flops driving a parent signal already have a distinct
+        // scope in their names and are found through their bit drivers.
+        if (!scope.find(std::string_view(name).substr(0, name.find_first_of(".[")))) {
+            ranges_.erase(name);
+            return;
+        }
+        if (auto range = selectedIndices(target, base)) {
+            auto& coverage = ranges_.at(name);
+            // Complementary slices in different rows do not cover the array.
+            coverage.nested |= base.kind == EK::ElementSelect || base.kind == EK::RangeSelect;
+            coverage.full = base.type->getFixedRange();
+            coverage.parts.push_back(*range);
+            return;
+        }
+    }
+    // A whole write or a dynamic index can cover any bit.
+    ranges_.erase(name);
+}
+
+void SliceWriters::finish() {
+    for (auto it = ranges_.begin(); it != ranges_.end();) {
+        auto& [range, parts, nested] = it->second;
+        std::sort(parts.begin(), parts.end(), [](auto a, auto b) { return a.lower() < b.lower(); });
+        int64_t next = range.lower();
+        for (const auto& part : parts) {
+            if (part.lower() > next)
+                break;
+            next = std::max(next, int64_t(part.upper()) + 1);
+        }
+        if (!nested && next > range.upper())
+            it = ranges_.erase(it);
+        else
+            ++it;
+    }
+}
+
+bool levelSensitive(const slang::ast::TimingControl& timing) {
+    using TK = slang::ast::TimingControlKind;
+    switch (timing.kind) {
+    case TK::ImplicitEvent:
+        return true;
+    case TK::SignalEvent:
+        return timing.as<slang::ast::SignalEventControl>().edge == slang::ast::EdgeKind::None;
+    case TK::EventList:
+        for (const auto* event : timing.as<slang::ast::EventListControl>().events)
+            if (!event || !levelSensitive(*event))
+                return false;
+        return true;
+    default:
+        return false;
+    }
+}
+
+static const slang::ast::Expression* writeAddress(const slang::ast::Expression& target) {
+    using EK = slang::ast::ExpressionKind;
+    if (target.kind == EK::MemberAccess)
+        return writeAddress(target.as<slang::ast::MemberAccessExpression>().value());
+    if (target.kind != EK::ElementSelect && target.kind != EK::RangeSelect)
+        return nullptr;
+    // In mem[addr][i*4 +: 4] the memory port is selected by addr.
+    if (const auto* address = writeAddress(selectedBase(target)))
+        return address;
+    const auto& index = target.kind == EK::ElementSelect ? target.as<slang::ast::ElementSelectExpression>().selector()
+                                                         : target.as<slang::ast::RangeSelectExpression>().left();
+    return index.getConstant() ? nullptr : &index;
+}
+
+std::string DynamicWriters::suffix(const slang::ast::Expression& target) {
+    if (!writeAddress(target))
+        return {};
+    if (!scanned_)
+        scan();
+    const auto it = suffixes_.find(&target);
+    return it == suffixes_.end() ? std::string{} : it->second;
+}
+
+void DynamicWriters::scan() {
+    using namespace slang::ast;
+    scanned_ = true;
+    struct Port {
+        const ProceduralBlockSymbol* block;
+        const Expression* target;
+        std::string address;
+    };
+    std::unordered_map<std::string, std::vector<Port>> ports;
+    for (const auto& member : scope_.members()) {
+        if (member.kind != SymbolKind::ProceduralBlock)
+            continue;
+        const auto& block = member.as<ProceduralBlockSymbol>();
+        if (block.procedureKind != ProceduralBlockKind::Always && block.procedureKind != ProceduralBlockKind::AlwaysFF)
+            continue;
+        const auto& body = block.getBody();
+        if (body.kind != StatementKind::Timed || levelSensitive(body.as<TimedStatement>().timing))
+            continue;
+        std::vector<AssignInfo> writes;
+        collectAssignments(body, writes);
+        const SliceWriters slices(scope_, writes);
+        for (const auto& write : writes) {
+            if (const auto* index = write.target ? writeAddress(*write.target) : nullptr) {
+                const auto key = write.lhs_name + slices.fixedSuffix(write.lhs_name, *write.target);
+                ports[key].push_back({&block, write.target, extractSignalName(*index)});
+            }
+        }
+    }
+    for (const auto& [name, writers] : ports) {
+        if (writers.front().block == writers.back().block)
+            continue;
+        // Prefer the actual address signal. Reused or computed addresses
+        // need a distinct block identifier to avoid another name collision.
+        std::unordered_map<std::string, const ProceduralBlockSymbol*> owners;
+        for (const auto& writer : writers) {
+            auto [it, inserted] = owners.emplace(writer.address, writer.block);
+            if (!inserted && it->second != writer.block)
+                it->second = nullptr;
+        }
+        const ProceduralBlockSymbol* last = nullptr;
+        size_t ordinal = 0;
+        for (const auto& writer : writers) {
+            if (last != writer.block) {
+                last = writer.block;
+                ++ordinal;
+            }
+            suffixes_[writer.target] = !writer.address.empty() && owners.at(writer.address)
+                                           ? "[" + writer.address + "]"
+                                           : "[*]#" + std::to_string(ordinal);
+        }
+    }
+}
+
+std::string SliceWriters::fixedSuffix(const std::string& name, const slang::ast::Expression& target) const {
+    if (!ranges_.contains(name))
+        return {};
+    using EK = slang::ast::ExpressionKind;
+    std::string path;
+    for (auto* part = &target; part->kind == EK::ElementSelect || part->kind == EK::RangeSelect;
+         part = &selectedBase(*part)) {
+        const auto selected = selectedIndices(*part, selectedBase(*part));
+        if (!selected)
+            break;
+        const auto suffix =
+            part->kind == EK::ElementSelect ? "[" + std::to_string(selected->left) + "]" : selected->toString();
+        path.insert(0, suffix);
+    }
+    return path;
 }
 
 } // namespace sv_cdccheck

@@ -7,17 +7,26 @@ agent guidance see [`CLAUDE.md`](CLAUDE.md).
 ## Development setup
 
 ```bash
-# 1. Install dependencies (slang v10+, fmt, yaml-cpp, Catch2)
+# 1. Build slang v10 into a prefix (the only dependency the script installs)
 ./scripts/setup-deps.sh --prefix "$HOME/.local"
 
-# 2. Configure and build (debug for local development)
-make debug    # or: cmake -B build -DCMAKE_BUILD_TYPE=Debug ...
+# 2. Configure and build ./build (debug for local development)
+make debug    # or: cmake -B build -DCMAKE_PREFIX_PATH="$HOME/.local" -DCMAKE_BUILD_TYPE=Debug
 
-# 3. Run the test suite (500+ tests)
+# 3. Run the full ctest suite (Catch2 unit tests + shell/Python integration tests)
 make test
 ```
 
-For offline / preinstalled-dependency builds, see [`docs/install.md`](docs/install.md).
+`fmt` comes from slang's bundled copy (or a system `fmt`). `yaml-cpp` and
+`Catch2` are taken from the system or your prefix when installed; otherwise
+CMake downloads them with `FetchContent` at configure time. For offline /
+preinstalled-dependency builds (`-DSVLENS_FETCH_DEPS=OFF`), see
+[`docs/install.md`](docs/install.md).
+
+`make build` configures `./build` without `CMAKE_BUILD_TYPE` (unoptimized,
+asserts enabled; CI and the benchmarks use it on purpose). `make release`
+builds an optimized `NDEBUG` binary in `./build-release`. Run `make help` for
+all targets.
 
 ## Project layout
 
@@ -68,9 +77,13 @@ git diff --name-only main -- '*.cpp' '*.h' | xargs clang-format -i
 1. **Open an issue first** for non-trivial changes so we can align on scope.
 2. **Branch off `main`**: `git checkout -b feat/<short-name>`.
 3. **Write tests first**:
-   - Unit tests in `tests/<area>_tests.cpp` (Catch2).
-   - Integration tests under `tests/integration/` (shell).
-   - SV fixtures in `tests/sv/<area>/` if exercising new RTL constructs.
+   - Unit tests in `tests/test_<area>.cpp` (Catch2; add new files to the
+     `svlens-tests` source list in `tests/CMakeLists.txt`).
+   - Integration tests as `tests/test_<area>.sh` (shell, given the built
+     `svlens` path as `$1`), registered with `add_test` in
+     `tests/CMakeLists.txt`.
+   - SV fixtures in `tests/sv/` (conn), `tests/sv/metrics/` (metrics), or
+     `tests/cdc/basic/` (CDC) when exercising new RTL constructs.
 4. **Update schemas** in `docs/schema/` if you change JSON report fields.
    Schemas are stable contracts -- additive changes only without a major bump.
 5. **Document** new CLI flags in `docs/cli-help.md` and the relevant README
@@ -99,11 +112,12 @@ git diff --name-only main -- '*.cpp' '*.h' | xargs clang-format -i
 
 | Change | Required tests |
 |--------|----------------|
-| New CLI flag | help-contract test + integration shell test |
-| New JSON field | schema test + at least one fixture exercising it |
-| Connectivity check | SV fixture under `tests/sv/conn/` + golden report |
-| CDC check | fixture under `tests/cdc/basic/` + golden report |
-| Metrics check | fixture under `tests/sv/metrics/` + baseline-diff test |
+| New CLI flag | help-contract test + integration shell test; document it in `docs/cli-help.md` |
+| New error or exit-code path | test of the exit code (255 for tool errors) and the `svlens <mode>: error:` wording in the "Error messages" section of `docs/cli-help.md` |
+| New JSON field | schema test + at least one fixture exercising it; document it in `docs/schema/` |
+| Connectivity check | SV fixture under `tests/sv/` + Catch2 assertions on the extracted issues |
+| CDC check | fixture under `tests/cdc/basic/` + golden report in `tests/cdc/golden/` |
+| Metrics check | fixture under `tests/sv/metrics/` + `tests/test_metrics_*.sh` check |
 | Bugfix | regression test that fails without the fix |
 
 Run the full suite locally before pushing:
@@ -131,13 +145,14 @@ coverage materially are flagged in the Codecov report.
 
 ### Fuzz harnesses
 
-Three libFuzzer harnesses live under [`fuzz/`](fuzz/):
+Four libFuzzer harnesses live under [`fuzz/`](fuzz/):
 
 | Harness | Target |
 |---------|--------|
 | `fuzz_filelist` | `FilelistParser::parseString` |
 | `fuzz_sdc` | `SdcParser::parse` |
 | `fuzz_waiver` | `WaiverManager::loadString` |
+| `fuzz_clock_yaml` | `ClockYamlParser::loadString` |
 
 Build (Clang required):
 
@@ -147,6 +162,7 @@ cmake -B build-fuzz \
   -DSVLENS_ENABLE_FUZZ=ON \
   -DSVLENS_FETCH_DEPS=ON
 cmake --build build-fuzz -j"$(nproc)"
+mkdir -p fuzz/corpus/filelist   # corpus dirs are not checked in
 ./build-fuzz/fuzz/fuzz_filelist fuzz/corpus/filelist -max_total_time=120
 ```
 

@@ -197,6 +197,119 @@ TEST_CASE("FIFO depth: Johnson counter detection with 10-bit register", "[fifo][
     }
 }
 
+// A binary counter also reads its own bits; only the twisted-ring structure
+// makes a Johnson counter. Synchronized bit by bit, a binary counter gets the
+// same Ac_cdc04 CAUTION as when it is synchronized as a vector.
+TEST_CASE("Johnson counter: a binary counter synced bit by bit is a wide-bus CAUTION", "[fifo][johnson]") {
+    auto compilation = compileSV(R"(
+        module cnt8_top(input logic clk_a, clk_b, output logic [7:0] q, v);
+            logic [7:0] wr_count, s1, s2, vs1, vs2;
+            always_ff @(posedge clk_a) wr_count <= wr_count + 8'd1;
+            for (genvar i = 0; i < 8; i++) begin : g_bit
+                always_ff @(posedge clk_b) begin s1[i] <= wr_count[i]; s2[i] <= s1[i]; end
+            end
+            always_ff @(posedge clk_b) begin vs1 <= wr_count; vs2 <= vs1; end
+            assign q = s2;
+            assign v = vs2;
+        endmodule
+    )");
+
+    FullPipeline pipeline;
+    pipeline.run(*compilation);
+
+    int bitwise = 0;
+    int vector = 0;
+    for (const auto& c : pipeline.crossings) {
+        INFO(c.dest_signal);
+        CHECK(c.sync_type != SyncType::JohnsonCounter);
+        CHECK(c.category == ViolationCategory::Caution);
+        CHECK(c.rule == "Ac_cdc04");
+        ++(c.dest_signal.ends_with(".vs1") ? vector : bitwise);
+    }
+    CHECK(bitwise == 8);
+    CHECK(vector == 1);
+}
+
+TEST_CASE("Johnson counter: a twisted ring is INFO johnson_counter bit by bit or as a vector", "[fifo][johnson]") {
+    auto compilation = compileSV(R"(
+        module jc8_top(input logic clk_a, clk_b, rst_n, output logic [7:0] q, v);
+            logic [7:0] jc, s1, s2, vs1, vs2;
+            always_ff @(posedge clk_a or negedge rst_n)
+                if (!rst_n) jc <= '0;
+                else        jc <= {jc[6:0], ~jc[7]};
+            for (genvar i = 0; i < 8; i++) begin : g_bit
+                always_ff @(posedge clk_b) begin s1[i] <= jc[i]; s2[i] <= s1[i]; end
+            end
+            always_ff @(posedge clk_b) begin vs1 <= jc; vs2 <= vs1; end
+            assign q = s2;
+            assign v = vs2;
+        endmodule
+    )");
+
+    FullPipeline pipeline;
+    pipeline.run(*compilation);
+
+    REQUIRE(pipeline.crossings.size() == 9);
+    for (const auto& c : pipeline.crossings) {
+        INFO(c.dest_signal);
+        CHECK(c.sync_type == SyncType::JohnsonCounter);
+        CHECK(c.category == ViolationCategory::Info);
+        CHECK(c.rule == "Ac_cdc01");
+        CHECK(c.sync_stages == 2);
+        CHECK(c.recommendation.find("8-bit, 16 states") != std::string::npos);
+    }
+}
+
+// A synchronous clear or load jumps several bits in one clock; only the
+// asynchronous reset may load a constant.
+TEST_CASE("Johnson counter: a ring with a synchronous clear is not a Johnson counter", "[fifo][johnson]") {
+    auto compilation = compileSV(R"(
+        module jc_clr(input logic clk_a, clk_b, clr, output logic [3:0] q);
+            logic [3:0] jc, s1, s2;
+            always_ff @(posedge clk_a)
+                if (clr) jc <= 4'b0011;
+                else     jc <= {~jc[0], jc[3:1]};
+            for (genvar i = 0; i < 4; i++) begin : g_bit
+                always_ff @(posedge clk_b) begin s1[i] <= jc[i]; s2[i] <= s1[i]; end
+            end
+            assign q = s2;
+        endmodule
+    )");
+
+    FullPipeline pipeline;
+    pipeline.run(*compilation);
+
+    REQUIRE(pipeline.crossings.size() == 4);
+    for (const auto& c : pipeline.crossings) {
+        CHECK(c.sync_type != SyncType::JohnsonCounter);
+        CHECK(c.category == ViolationCategory::Caution);
+    }
+}
+
+// Without a reset the ring may power up in, and keep, a state that changes
+// several bits per clock (0101 -> 1010).
+TEST_CASE("Johnson counter: a ring without a reset is not a Johnson counter", "[fifo][johnson]") {
+    auto compilation = compileSV(R"(
+        module jc_norst(input logic clk_a, clk_b, output logic [3:0] q);
+            logic [3:0] jc, s1, s2;
+            always_ff @(posedge clk_a) jc <= {jc[2:0], ~jc[3]};
+            for (genvar i = 0; i < 4; i++) begin : g_bit
+                always_ff @(posedge clk_b) begin s1[i] <= jc[i]; s2[i] <= s1[i]; end
+            end
+            assign q = s2;
+        endmodule
+    )");
+
+    FullPipeline pipeline;
+    pipeline.run(*compilation);
+
+    REQUIRE(pipeline.crossings.size() == 4);
+    for (const auto& c : pipeline.crossings) {
+        CHECK(c.sync_type != SyncType::JohnsonCounter);
+        CHECK(c.category == ViolationCategory::Caution);
+    }
+}
+
 TEST_CASE("FIFO depth: JohnsonCounter enum value in syncTypeToString", "[fifo][johnson]") {
     // Verify the new enum value exists and is distinct
     CHECK(SyncType::JohnsonCounter != SyncType::None);

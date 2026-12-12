@@ -142,26 +142,27 @@ TEST_CASE("ExpectChecker: throws on nonexistent YAML file", "[expect]") {
     CHECK_THROWS(ExpectChecker("no_such_file_xyz.yaml"));
 }
 
-TEST_CASE("ExpectChecker: empty expected and forbidden produces no issues", "[expect]") {
+TEST_CASE("ExpectChecker: an expect file with no rules is rejected; an empty in-code spec flags nothing",
+          "[expect][conn-09]") {
+    // A rule-less spec used to load and check nothing, so an --expect gate
+    // whose rules were all deleted passed silently.
     YamlCleanup guard{"test_empty_expect.yaml"};
     {
         std::ofstream f(guard.path);
         f << "expected: []\nforbidden: []\n";
     }
-    ExpectChecker checker(guard.path);
+    std::string error;
+    try {
+        ExpectChecker checker(guard.path);
+    } catch (const std::runtime_error& e) {
+        error = e.what();
+    }
+    CHECK(error == "--expect 'test_empty_expect.yaml': defines no rules: both 'expected:' and 'forbidden:' "
+                   "are empty");
 
     // Use a graph with some connections -- nothing should be flagged
-    auto graph = makeExpectTestGraph();
-    auto issues = checker.check(graph);
-
-    size_t expectIssues = 0;
-    for (const auto& iss : issues) {
-        if (iss.type == Issue::Type::EXPECT_MISSING ||
-            iss.type == Issue::Type::EXPECT_FORBIDDEN) {
-            expectIssues++;
-        }
-    }
-    CHECK(expectIssues == 0);
+    ExpectChecker checker(ExpectSpec{});
+    CHECK(checker.check(makeExpectTestGraph()).empty());
 }
 
 TEST_CASE("ExpectChecker: YAML with only forbidden rules (no expected key)", "[expect]") {
@@ -338,4 +339,59 @@ TEST_CASE("ExpectChecker: glob edge cases", "[expect]") {
         }
         CHECK(forbiddenCount == 1);
     }
+}
+
+// --- conn usage review (conn-09): a mistyped expect spec is an error, not
+// a spec that silently checks nothing.
+
+namespace {
+std::string expectError(const std::string& body) {
+    YamlCleanup guard{"test_expect_strict.yaml"};
+    {
+        std::ofstream f(guard.path);
+        f << body;
+    }
+    try {
+        loadExpectSpec(guard.path);
+    } catch (const std::runtime_error& e) {
+        return e.what();
+    }
+    return {};
+}
+} // namespace
+
+TEST_CASE("ExpectChecker: misspelled or malformed expect files are errors", "[expect][conn-09]") {
+    auto typoRoot = expectError("expectd:\n  - from: \"*.a\"\n    to: \"*.b\"\n");
+    CHECK(typoRoot.find("--expect 'test_expect_strict.yaml': ") != std::string::npos);
+    CHECK(typoRoot.find("unknown top-level key 'expectd'") != std::string::npos);
+
+    CHECK(expectError("expected:\n  from: a\n").find("'expected' must be a list") != std::string::npos);
+    CHECK(expectError("forbidden:\n  - from: \"*.a\"\n    too: \"*.b\"\n").find("unknown key 'too'") !=
+          std::string::npos);
+    CHECK(expectError("expected:\n  - from: \"*.a\"\n").find("is missing 'to'") != std::string::npos);
+    CHECK(expectError("expected:\n  - from: \"\"\n    to: x\n").find("non-empty string") != std::string::npos);
+    CHECK(expectError("# nothing here\n").find("expected a mapping") != std::string::npos);
+    CHECK(expectError("expected: [\n").find("YAML parse error") != std::string::npos);
+    // Both sections present but null: the spec would check nothing.
+    CHECK(expectError("expected:\nforbidden:\n").find("defines no rules") != std::string::npos);
+
+    std::string missing;
+    try {
+        loadExpectSpec("no_such_expect.yaml");
+    } catch (const std::runtime_error& e) {
+        missing = e.what();
+    }
+    CHECK(missing == "--expect 'no_such_expect.yaml': cannot open file");
+}
+
+TEST_CASE("ExpectChecker: an empty section is allowed next to a populated one", "[expect][conn-09]") {
+    YamlCleanup guard{"test_expect_empty_section.yaml"};
+    {
+        std::ofstream f(guard.path);
+        f << "expected:\nforbidden:\n  - from: \"*.u_mem.*\"\n    to: \"*.u_cpu.*\"\n";
+    }
+    auto spec = loadExpectSpec(guard.path);
+    CHECK(spec.expected.empty());
+    REQUIRE(spec.forbidden.size() == 1);
+    CHECK(spec.forbidden[0].from == "*.u_mem.*");
 }

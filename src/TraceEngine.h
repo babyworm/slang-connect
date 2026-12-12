@@ -32,6 +32,8 @@ public:
                                    bool fanOut);
 
 private:
+    std::vector<TraceHop> trace(const std::string& portPattern, int maxDepth, bool fanOut) const;
+
     const ConnectionGraph& graph_;
     // Adjacency indices for O(degree) BFS instead of O(E)
     std::unordered_map<std::string, std::vector<const Connection*>> fwdIndex_; // srcInst -> conns

@@ -1,7 +1,9 @@
 #include "StyleSyntaxScanner.h"
+#include "CommonCli.h"
 #include "StyleReachability.h"
 
 #include <slang/syntax/AllSyntax.h>
+#include <slang/syntax/SyntaxFacts.h>
 #include <slang/syntax/SyntaxVisitor.h>
 #include <slang/syntax/SyntaxTree.h>
 #include <slang/text/SourceLocation.h>
@@ -82,10 +84,11 @@ static bool isInRtlContext(const slang::syntax::SyntaxNode& node) {
     using slang::syntax::SyntaxKind;
     const slang::syntax::SyntaxNode* cur = node.parent;
     for (int depth = 0; depth < kAncestorWalkDepth && cur; ++depth, cur = cur->parent) {
+        // `=`, `<=` (nonblocking) and the compound forms such as `+=`.
+        if (slang::syntax::SyntaxFacts::isAssignmentOperator(cur->kind))
+            return true;
         switch (cur->kind) {
             case SyntaxKind::ContinuousAssign:
-                return true;
-            case SyntaxKind::AssignmentExpression:
                 return true;
             case SyntaxKind::NamedPortConnection:
             case SyntaxKind::OrderedPortConnection:
@@ -243,7 +246,9 @@ void StyleSyntaxScanner::scan(const slang::ast::Compilation& compilation,
     for (const auto& tree : compilation.getSyntaxTrees()) {
         if (!tree) continue;
         slang::SourceLocation rootLoc = tree->root().getFirstToken().location();
-        scanner.filePath = globalSm ? std::string(globalSm->getRawFileName(rootLoc.buffer())) : std::string{};
+        // As the reports write paths (see SourceTextScanner): never "../".
+        scanner.filePath =
+            globalSm ? commoncli::reportPath(std::string(globalSm->getRawFileName(rootLoc.buffer()))) : std::string{};
         scanner.sm = globalSm;
         tree->root().visit(scanner);
     }

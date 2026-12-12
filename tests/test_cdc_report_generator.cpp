@@ -587,6 +587,7 @@ TEST_CASE("CDC ReportGenerator: linked 2FF and 3FF assertions use verified stage
         node->clock_path = path.substr(0, path.rfind('.')) + ".clk_i";
         node->declared_path = path;
         node->domain = destDomain;
+        node->plain_capture = true; // the classifier's pure pass-through
         auto* ptr = node.get();
         result.ff_nodes.push_back(std::move(node));
         return ptr;
@@ -633,7 +634,9 @@ TEST_CASE("CDC ReportGenerator: linked 2FF and 3FF assertions use verified stage
     CHECK(json.find("\"sva_assertion_id\": \"cdc_INFO_2_2ff\"") != std::string::npos);
     CHECK(json.find("\"sva_assertion_id\": \"cdc_INFO_3_3ff\"") != std::string::npos);
 
+    // An enabled flop is not a pure capture (FFNode::plain_capture).
     second2->capture_conditions.push_back("en_i");
+    second2->plain_capture = false;
     const auto enabledPath = fs::temp_directory_path() / "svlens_sync_enabled_stage.sva";
     REQUIRE(generator.generateSVA(enabledPath));
     std::ifstream enabledFile(enabledPath);
@@ -642,6 +645,7 @@ TEST_CASE("CDC ReportGenerator: linked 2FF and 3FF assertions use verified stage
     CHECK(enabledSva.find("cdc_INFO_2_2ff: assert property") == std::string::npos);
     CHECK(enabledSva.find("cdc_INFO_3_3ff: assert property") != std::string::npos);
     second2->capture_conditions.clear();
+    second2->plain_capture = true;
 
     auto reset = std::make_unique<ResetSignal>();
     reset->hier_path = "top.sync2.rst_ni";
@@ -668,6 +672,7 @@ TEST_CASE("CDC ReportGenerator: linked 2FF and 3FF assertions use verified stage
     second2->width = 1;
 
     third3->capture_conditions.push_back("en_i");
+    third3->plain_capture = false;
     const auto thirdEnabledPath = fs::temp_directory_path() / "svlens_sync_enabled_third_stage.sva";
     REQUIRE(generator.generateSVA(thirdEnabledPath));
     std::ifstream thirdEnabledFile(thirdEnabledPath);
@@ -675,8 +680,18 @@ TEST_CASE("CDC ReportGenerator: linked 2FF and 3FF assertions use verified stage
                                       std::istreambuf_iterator<char>());
     fs::remove(thirdEnabledPath);
     CHECK(thirdEnabledSva.find("cdc_INFO_2_2ff: assert property") != std::string::npos);
-    CHECK(thirdEnabledSva.find("cdc_INFO_3_3ff: assert property") == std::string::npos);
+    // The enabled third stage ends the assertion; the first two stages still
+    // transfer every clock, so they keep their check. The id keeps the
+    // chain's three stages (it was cdc_INFO_3_2ff, contradicting three_ff)
+    // and the comment says which stages are checked.
+    CHECK(thirdEnabledSva.find("cdc_INFO_3_3ff: assert property") != std::string::npos);
+    CHECK(thirdEnabledSva.find("_2ff: assert property (p_cdc_INFO_3") == std::string::npos);
+    CHECK(thirdEnabledSva.find("// Checks stages 1-2 of this 3-stage chain: stage 3 cannot be stated") !=
+          std::string::npos);
+    CHECK(thirdEnabledSva.find("top.sync3.q2 == $past(top.sync3.q1)") != std::string::npos);
+    CHECK(thirdEnabledSva.find("top.sync3.q3 == $past") == std::string::npos);
     third3->capture_conditions.clear();
+    third3->plain_capture = true;
 
     first2->declared_path.clear();
     const auto skippedPath = fs::temp_directory_path() / "svlens_sync_opaque_stage.sva";
@@ -686,6 +701,164 @@ TEST_CASE("CDC ReportGenerator: linked 2FF and 3FF assertions use verified stage
     fs::remove(skippedPath);
     CHECK(skipped.find("cdc_INFO_2_2ff: assert property") == std::string::npos);
     CHECK(skipped.find("cdc_INFO_3_3ff: assert property") != std::string::npos);
+}
+
+TEST_CASE("CDC ReportGenerator: an n_ff assertion covers the chain up to its first enabled stage",
+          "[cdc][report][sva][assert]") {
+    // A sync -> pipeline -> enabled-register chain counts 4 stages (n_ff).
+    // Requiring every counted stage to be guard-free dropped the assertion
+    // that three_ff used to give its first three stages.
+    auto result = makeCdcResult();
+    auto* destDomain = result.clock_db.domains[1].get();
+    std::vector<FFNode*> stages;
+    for (const char* leaf : {"s1", "s2", "p1", "p2"}) {
+        auto node = std::make_unique<FFNode>();
+        node->hier_path = std::string("top.en4.") + leaf;
+        node->clock_path = "top.en4.clk_b";
+        node->declared_path = node->hier_path;
+        node->domain = destDomain;
+        node->plain_capture = true;
+        stages.push_back(node.get());
+        result.ff_nodes.push_back(std::move(node));
+    }
+    for (size_t i = 1; i < stages.size(); ++i)
+        result.edges.push_back({stages[i - 1], stages[i], {}, SyncType::None, false});
+    CrossingReport crossing;
+    crossing.id = "INFO-1";
+    crossing.category = ViolationCategory::Info;
+    crossing.source_signal = "top.en4.a_q";
+    crossing.dest_signal = "top.en4.s1";
+    crossing.source_domain = result.clock_db.domains[0].get();
+    crossing.dest_domain = destDomain;
+    crossing.sync_type = SyncType::NFF;
+    crossing.sync_stages = 4;
+    result.crossings.push_back(std::move(crossing));
+
+    ReportGenerator generator(result, true);
+    auto emit = [&](const char* name) {
+        const auto path = fs::temp_directory_path() / name;
+        REQUIRE(generator.generateSVA(path));
+        std::ifstream file(path);
+        std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        fs::remove(path);
+        return text;
+    };
+
+    stages[3]->capture_conditions.push_back("en");
+    stages[3]->plain_capture = false;
+    const auto guarded = emit("svlens_nff_enabled_tail.sva");
+    // The id names the chain's 4 stages (sync_stages); it was cdc_INFO_1_3ff,
+    // which a consumer reading the suffix took for a 3-stage chain.
+    CHECK(guarded.find("cdc_INFO_1_4ff: assert property") != std::string::npos);
+    CHECK(guarded.find("cdc_INFO_1_3ff") == std::string::npos);
+    CHECK(guarded.find("// Checks stages 1-3 of this 4-stage chain: stage 4 cannot be stated as a plain transfer") !=
+          std::string::npos);
+    CHECK(guarded.find("top.en4.s2 == $past(top.en4.s1) && top.en4.p1 == $past(top.en4.s2)") != std::string::npos);
+    CHECK(guarded.find("top.en4.p2 == $past") == std::string::npos);
+    CHECK(guarded.find("Verified n_ff synchronizer; no safe generic assertion") == std::string::npos);
+    CHECK(guarded.find("//       N is the chain's sync_stages.") != std::string::npos);
+
+    stages[3]->capture_conditions.clear();
+    stages[3]->plain_capture = true;
+    const auto plain = emit("svlens_nff_plain.sva");
+    CHECK(plain.find("cdc_INFO_1_4ff: assert property") != std::string::npos);
+    CHECK(plain.find("top.en4.p2 == $past(top.en4.p1)") != std::string::npos);
+    CHECK(plain.find("// Checks stages") == std::string::npos);
+
+    // Fewer than two plain stages is no assertion at all.
+    stages[1]->capture_conditions.push_back("en");
+    stages[1]->plain_capture = false;
+    const auto none = emit("svlens_nff_enabled_second.sva");
+    CHECK(none.find("cdc_INFO_1_") == std::string::npos);
+    CHECK(none.find("Verified n_ff synchronizer; no safe generic assertion") != std::string::npos);
+}
+
+TEST_CASE("CDC ReportGenerator: stages under a synchronous reset are checked on edges where it is inactive",
+          "[cdc][report][sva][assert]") {
+    // A stage guarded by anything but its asynchronous reset ended the
+    // assertion, so a chain in one synchronous-reset block got none. Its
+    // copy conditions (FFNode::copy_conditions) are now the antecedent, and
+    // a stage that is not a pure capture still ends it.
+    auto result = makeCdcResult();
+    auto* destDomain = result.clock_db.domains[1].get();
+    std::vector<FFNode*> stages;
+    for (const char* leaf : {"s1", "s2", "s3"}) {
+        auto node = std::make_unique<FFNode>();
+        node->hier_path = std::string("top.sr.") + leaf;
+        node->clock_path = "top.sr.clk_b";
+        node->declared_path = node->hier_path;
+        node->domain = destDomain;
+        node->plain_capture = true;
+        stages.push_back(node.get());
+        result.ff_nodes.push_back(std::move(node));
+    }
+    for (size_t i = 1; i < stages.size(); ++i)
+        result.edges.push_back({stages[i - 1], stages[i], {}, SyncType::None, false});
+    CrossingReport crossing;
+    crossing.id = "INFO-1";
+    crossing.category = ViolationCategory::Info;
+    crossing.source_signal = "top.sr.a_q";
+    crossing.dest_signal = "top.sr.s1";
+    crossing.source_domain = result.clock_db.domains[0].get();
+    crossing.dest_domain = destDomain;
+    crossing.sync_type = SyncType::ThreeFF;
+    crossing.sync_stages = 3;
+    result.crossings.push_back(std::move(crossing));
+
+    ReportGenerator generator(result, true);
+    auto emit = [&](const char* name) {
+        const auto path = fs::temp_directory_path() / name;
+        REQUIRE(generator.generateSVA(path));
+        std::ifstream file(path);
+        std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        fs::remove(path);
+        CHECK(slang::syntax::SyntaxTree::fromText(text)->diagnostics().empty());
+        return text;
+    };
+    const std::string transfers = "(top.sr.s2 == $past(top.sr.s1) && top.sr.s3 == $past(top.sr.s2));";
+
+    // A shared synchronous reset: one antecedent for both stages.
+    const std::vector<std::vector<SignalLevel>> srstLow{{SignalLevel{"top.sr.srst", false}}};
+    stages[1]->copy_conditions = srstLow;
+    stages[2]->copy_conditions = srstLow;
+    const auto shared = emit("svlens_srst_shared.sva");
+    CHECK(shared.find("cdc_INFO_1_3ff: assert property") != std::string::npos);
+    CHECK(shared.find("!top.sr.srst |=> " + transfers) != std::string::npos);
+    CHECK(shared.find("// Checks stages") == std::string::npos);
+
+    // Different levels per stage, alternatives, and the asynchronous reset
+    // left to disable iff.
+    auto reset = std::make_unique<ResetSignal>();
+    reset->hier_path = "top.sr.rst_n";
+    reset->declared_path = reset->hier_path;
+    reset->is_async = true;
+    stages[2]->reset = reset.get();
+    result.clock_db.resets.push_back(std::move(reset));
+    stages[2]->copy_conditions = {{SignalLevel{"top.sr.clr", false}, SignalLevel{"top.sr.go", true}},
+                                  {SignalLevel{"top.sr.load", true}}};
+    const auto mixed = emit("svlens_srst_mixed.sva");
+    CHECK(mixed.find("disable iff (!top.sr.rst_n)") != std::string::npos);
+    CHECK(mixed.find("!top.sr.srst && ((!top.sr.clr && top.sr.go) || (top.sr.load)) |=> " + transfers) !=
+          std::string::npos);
+
+    // An alternative on an unsafe path is left out; with none left the
+    // stage cannot be stated and the assertion stops before it.
+    stages[2]->copy_conditions = {{SignalLevel{"top.sr.a+b", true}}, {SignalLevel{"top.sr.load", true}}};
+    const auto narrowed = emit("svlens_srst_narrowed.sva");
+    CHECK(narrowed.find("!top.sr.srst && top.sr.load |=> " + transfers) != std::string::npos);
+    stages[2]->copy_conditions.clear();
+    const auto unstated = emit("svlens_srst_unstated.sva");
+    CHECK(unstated.find("// Checks stages 1-2 of this 3-stage chain: stage 3 cannot be stated") != std::string::npos);
+    CHECK(unstated.find("!top.sr.srst |=> (top.sr.s2 == $past(top.sr.s1));") != std::string::npos);
+
+    // A stage that is not a pure capture (a later write overrides part of
+    // the copy) gets no transfer claim, even as a chain's second stage.
+    stages[2]->copy_conditions = {{}};
+    stages[1]->plain_capture = false;
+    const auto overridden = emit("svlens_srst_overridden.sva");
+    CHECK(overridden.find("cdc_INFO_1_") == std::string::npos);
+    CHECK(overridden.find("top.sr.s2 == $past") == std::string::npos);
+    CHECK(overridden.find("Verified three_ff synchronizer; no safe generic assertion") != std::string::npos);
 }
 
 TEST_CASE("CDC ReportGenerator: verified prim_fifo_async pointer gets a linked Gray assertion",
@@ -805,6 +978,7 @@ TEST_CASE("CDC ReportGenerator: FIFO Gray and 2FF stage assertions both link to 
     second->hier_path = "top.fifo.sync_wptr.q2";
     second->declared_path = second->hier_path;
     second->domain = firstPtr->domain;
+    second->plain_capture = true;
     auto* secondPtr = second.get();
     result.ff_nodes.push_back(std::move(second));
     result.edges.push_back({firstPtr, secondPtr, {}, SyncType::None, false});

@@ -52,9 +52,20 @@ TEST_CASE("CDC FilelistParser: recursive -F resolves relative to filelist locati
     fs::remove_all(root);
 }
 
-TEST_CASE("CDC FilelistParser: missing filelist returns empty result", "[cdc][filelist]") {
+TEST_CASE("CDC FilelistParser: missing filelist is an error, not an empty result", "[cdc][filelist]") {
+    // A misspelled defines filelist used to parse as "nothing", which could
+    // silently turn a failing CDC gate into a pass.
     auto result = FilelistParser::parse("/nonexistent/path/to/file.f");
+    CHECK_FALSE(result.ok());
+    CHECK(result.error == "-f '/nonexistent/path/to/file.f': cannot open file");
     CHECK(result.source_files.empty());
     CHECK(result.include_dirs.empty());
     CHECK(result.defines.empty());
+}
+
+TEST_CASE("CDC FilelistParser: a directory is not a filelist", "[cdc][filelist]") {
+    auto dir = fs::temp_directory_path();
+    auto result = FilelistParser::parse(dir);
+    CHECK_FALSE(result.ok());
+    CHECK(result.error.find("cannot open file: Is a directory") != std::string::npos);
 }

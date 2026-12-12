@@ -1,8 +1,8 @@
 // Test 47 (positive): hierarchical reference INTO a generate-
-// array entry across clock-domain boundary. Locks the Round 10
-// fix in connectivity.cpp::findFFByName that handles the slang
-// `gen_blk[N]` (getHierarchicalPath syntax) vs `genblkN`
-// (getExternalName form) format mismatch.
+// array entry across clock-domain boundary. A flop in a loop entry
+// is named as slang's getHierarchicalPath() names it
+// (`u_sub.gen_blk[1].q_inner`), so the reference resolves by a
+// direct lookup in connectivity.cpp::findFFByName.
 //
 // Pattern: parent module reads a specific genvar entry's
 // internal FF via `u_sub.gen_blk[1].q_inner` and that FF lives

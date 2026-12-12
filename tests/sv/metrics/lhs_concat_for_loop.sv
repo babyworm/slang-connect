@@ -2,19 +2,18 @@
 // concatenation. This is a common barrel-shift / per-lane datapath
 // idiom where for-loop unrolling and concat decomposition interact:
 //
-//   * The for-loop body assigns to a sliced output (LHS slice),
-//     so each iteration adds one Slice + Binary node pair.
+//   * The for-loop body assigns to a sliced output (LHS slice); the
+//     loop is unrolled, so each of the 4 iterations adds one lane.
 //   * The interleaved {hi, lo} concat assignment adds a multi-LHS
 //     decomposition that should expose the lane-group normalizer.
 //
 // Acceptance (codified in test_metrics_lhs_concat_for_loop.sh):
-//   raw_node_count >= 8  (4 lane iterations + 2 concat-LHS slices
-//                         + at least 2 binary ops in the chain)
-//   logic_depth_est >= 2 (XOR after slice)
-//   normalized_transform_count <= raw_node_count (lane-group fold)
-//   no unsupported_events
+//   data_out  raw 24 (6 nodes per lane), depth 1 (only the xor is
+//             logic), normalized 12 (4 lane groups + 8 one-bit nodes)
+//   hi, lo    raw 3, depth 1
+//   no unsupported events, no approximate roots
 //
-// If a future change to TransformExtractor drops below these bounds,
+// If a future change to TransformExtractor changes these numbers,
 // the test will fail and we will be alerted to the regression.
 
 module lhs_concat_for_loop (

@@ -15,21 +15,15 @@ static_assert(static_cast<int>(Issue::Severity::WARN) < static_cast<int>(Issue::
 
 namespace {
 
-// Strip the top module prefix from an instance path and replace dots with
-// underscores to produce a valid DOT node identifier.
-// "soc_top.u_cpu" -> "u_cpu", "soc_top.u_bus.sub" -> "u_bus_sub"
+// Strip the top module prefix from an instance path to get the node ID.
+// "soc_top.u_cpu" -> "u_cpu", "soc_top.g_lane[0].u_r" -> "g_lane[0].u_r".
+// IDs are always emitted double-quoted, so generate-scope brackets and
+// hierarchy dots stay valid DOT and distinct paths never collide.
 std::string nodeId(const std::string& instancePath, const std::string& topModule) {
-    std::string stripped = instancePath;
-    std::string prefix = topModule + ".";
-    if (stripped.rfind(prefix, 0) == 0) {
-        stripped = stripped.substr(prefix.size());
-    }
-    std::string id;
-    id.reserve(stripped.size());
-    for (char c : stripped) {
-        id += (c == '.') ? '_' : c;
-    }
-    return id;
+    const std::string prefix = topModule + ".";
+    if (instancePath.rfind(prefix, 0) == 0)
+        return instancePath.substr(prefix.size());
+    return instancePath;
 }
 
 // Escape a string for use inside DOT double-quoted labels.
@@ -130,9 +124,8 @@ void DotReportGenerator::generate(const ReportData& data, std::ostream& out) con
 
     // Emit nodes.
     for (const auto& inst : instances) {
-        std::string id = nodeId(inst, data.topModule);
-        std::string label = id; // Use the stripped name as the display label
-        out << fmt::format("    {} [label=\"{}\"];\n", id, escapeDot(label));
+        const std::string id = escapeDot(nodeId(inst, data.topModule));
+        out << fmt::format("    \"{}\" [label=\"{}\"];\n", id, id);
     }
 
     if (!instances.empty() && !edgeGroups.empty()) {
@@ -144,11 +137,12 @@ void DotReportGenerator::generate(const ReportData& data, std::ostream& out) con
         std::string srcId = nodeId(pair.srcInstance, data.topModule);
         std::string dstId = nodeId(pair.dstInstance, data.topModule);
 
-        // Build combined label from all signals.
+        // Build combined label from all signals. Escape each signal, then
+        // join with DOT's `\n` line-break escape, which must stay unescaped.
         std::string label;
         for (size_t i = 0; i < info.signalLabels.size(); ++i) {
             if (i > 0) label += "\\n";
-            label += info.signalLabels[i];
+            label += escapeDot(info.signalLabels[i]);
         }
 
         std::string colorStr;
@@ -158,8 +152,8 @@ void DotReportGenerator::generate(const ReportData& data, std::ostream& out) con
             case EdgeColor::BLACK:  colorStr = "black"; break;
         }
 
-        out << fmt::format("    {} -> {} [label=\"{}\" color=\"{}\"];\n",
-                           srcId, dstId, escapeDot(label), colorStr);
+        out << fmt::format("    \"{}\" -> \"{}\" [label=\"{}\" color=\"{}\"];\n", escapeDot(srcId), escapeDot(dstId),
+                           label, colorStr);
     }
 
     out << "}\n";

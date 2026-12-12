@@ -81,3 +81,57 @@ TEST_CASE("ProtocolChecker: complete APB produces no issues") {
     }
     CHECK(apbIssues == 0);
 }
+
+// --- conn usage review (conn-05): AXI4-Lite is its own protocol, a lone
+// data port is not a bus, and each partial channel is reported once.
+
+namespace {
+void addAxiLite(ConnectionGraph& graph, const std::string& inst, const std::string& prefix) {
+    for (const char* sig :
+         {"awvalid", "awready", "awaddr", "awprot", "wvalid", "wready", "wdata", "wstrb", "bvalid", "bready", "bresp",
+          "arvalid", "arready", "araddr", "arprot", "rvalid", "rready", "rdata", "rresp"})
+        graph.allPorts.push_back(makePort(inst, prefix + sig, ArgumentDirection::Out));
+}
+} // namespace
+
+TEST_CASE("ProtocolChecker: complete AXI4-Lite bus produces no issues", "[protocol][conn-05]") {
+    ConnectionGraph graph;
+    addAxiLite(graph, "top.u_csr", "s_axil_");
+    auto issues = ProtocolChecker().check(graph);
+    for (const auto& issue : issues)
+        UNSCOPED_INFO(issue.detail);
+    CHECK(issues.empty());
+}
+
+TEST_CASE("ProtocolChecker: lone read-data port is not reported as a broken AXI bus", "[protocol][conn-05]") {
+    ConnectionGraph graph;
+    graph.allPorts.push_back(makePort("top.u_ram", "o_rdata", ArgumentDirection::Out, 32));
+    graph.allPorts.push_back(makePort("top.u_ram", "i_wdata", ArgumentDirection::In, 32));
+    CHECK(ProtocolChecker().check(graph).empty());
+}
+
+TEST_CASE("ProtocolChecker: a partial AXI channel is reported once, not per AXI flavor", "[protocol][conn-05]") {
+    ConnectionGraph graph;
+    // AXI4 bus (has AWLEN) with an incomplete AW channel.
+    graph.allPorts.push_back(makePort("top.u_dma", "m_axi_awvalid", ArgumentDirection::Out));
+    graph.allPorts.push_back(makePort("top.u_dma", "m_axi_awready", ArgumentDirection::In));
+    graph.allPorts.push_back(makePort("top.u_dma", "m_axi_awlen", ArgumentDirection::Out, 8));
+
+    auto issues = ProtocolChecker().check(graph);
+    REQUIRE(issues.size() == 1);
+    CHECK(issues[0].detail.starts_with("AXI4 top.u_dma channel 'AW' (prefix 'm_axi_'): found 3/6"));
+    CHECK(issues[0].detail.find("AWADDR, AWSIZE, AWBURST") != std::string::npos);
+}
+
+TEST_CASE("ProtocolChecker: two buses on one instance are judged separately", "[protocol][conn-05]") {
+    ConnectionGraph graph;
+    addAxiLite(graph, "top.u_bridge", "s_axil_");
+    graph.allPorts.push_back(makePort("top.u_bridge", "m_axil_arvalid", ArgumentDirection::Out));
+    graph.allPorts.push_back(makePort("top.u_bridge", "m_axil_arready", ArgumentDirection::In));
+
+    auto issues = ProtocolChecker().check(graph);
+    REQUIRE(issues.size() == 1);
+    CHECK(issues[0].detail ==
+          "AXI4-Lite top.u_bridge channel 'AR' (prefix 'm_axil_'): found 2/3 required signals, missing: ARADDR");
+    CHECK(issues[0].port.portName == "m_axil_arvalid");
+}

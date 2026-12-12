@@ -6,7 +6,19 @@
 # Stage 2 (runtime): debian:stable-slim with only libstdc++ and the svlens binary.
 #
 # Build:    docker build -t svlens:dev .
-# Run:      docker run --rm -v "$PWD:/work" -w /work svlens:dev conn -f rtl/filelist.f --top top
+# Run:      docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work \
+#               svlens:dev conn -f rtl/filelist.f --top top
+#
+# The image runs as root unless told otherwise. svlens writes its report
+# directories (e.g. connect_reports/) into the working directory, so without
+# --user they end up root-owned inside your mounted project. svlens needs no
+# home directory or passwd entry, so any numeric uid:gid works.
+#
+# Architectures: the docker workflow (.github/workflows/docker.yml) publishes
+# a linux/amd64 image only. `docker build` on an arm64 host (e.g. Apple
+# silicon) builds a native arm64 image from this file.
+#
+# User docs are installed under /usr/local/share/doc/svlens.
 #
 ARG DEBIAN_BASE=debian:stable-slim
 
@@ -55,12 +67,13 @@ RUN cmake -B build \
 # binary is self-contained for slang. The libsvlens*.so* glob is kept as
 # a forward guard in case a future cmake target ever produces a shared
 # library.
-RUN install -d /runtime/usr/local/bin /runtime/usr/local/lib \
+RUN install -d /runtime/usr/local/bin /runtime/usr/local/lib /runtime/usr/local/share/doc \
     && install -m 0755 /usr/local/bin/svlens /runtime/usr/local/bin/svlens \
+    && cp -a /usr/local/share/doc/svlens /runtime/usr/local/share/doc/svlens \
     && for lib in /usr/local/lib/libslang*.so* /usr/local/lib/libsvlens*.so*; do \
            [ -e "$lib" ] && cp -a "$lib" /runtime/usr/local/lib/ || true; \
        done \
-    && ls -la /runtime/usr/local/bin/ /runtime/usr/local/lib/
+    && ls -la /runtime/usr/local/bin/ /runtime/usr/local/lib/ /runtime/usr/local/share/doc/svlens/
 
 # ---- runtime ---------------------------------------------------------------
 FROM ${DEBIAN_BASE} AS runtime
@@ -77,8 +90,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy only the staged runtime payload (binary + slang/svlens shared libs)
-# rather than the entire /usr/local/lib tree. This keeps the image
+# Copy only the staged runtime payload (binary, slang/svlens shared libs,
+# user docs) rather than the entire /usr/local tree. This keeps the image
 # attack surface bounded to artefacts the build pipeline produced.
 COPY --from=builder /runtime/usr/local/ /usr/local/
 

@@ -37,6 +37,9 @@ void printCdcUsage();
 CdcCliOptions parseCdcArgs(int argc, const char* const* argv,
                            std::vector<std::string>& compilationArgs);
 [[nodiscard]] bool validateCdcOptions(const CdcCliOptions& opts);
+// Then the input files named by options: "<option> '<path>': cannot open
+// file[: <reason>]". 'svlens all' checks every analysis's options first.
+[[nodiscard]] bool checkCdcInputFiles(const CdcCliOptions& opts);
 int runCdcWithCompilation(slang::ast::Compilation& compilation,
                           const CdcCliOptions& opts);
 

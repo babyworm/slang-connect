@@ -48,6 +48,10 @@ jobs:
         with:
           context: .
           file: Dockerfile
+          # Single-arch on purpose: building slang under QEMU for arm64 would
+          # take hours. Keep docs/install.md and the Dockerfile header in step
+          # if another platform is added here.
+          platforms: linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

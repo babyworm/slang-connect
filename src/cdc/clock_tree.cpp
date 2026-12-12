@@ -1,8 +1,11 @@
+#include "instance_members.h"
 #include "sv-cdccheck/clock_tree.h"
+#include "sv-cdccheck/ast_utils.h"
 #include "slang/ast/symbols/CompilationUnitSymbols.h"
 #include "slang/ast/symbols/BlockSymbols.h"
 #include "slang/ast/symbols/MemberSymbols.h"
 #include "slang/ast/symbols/PortSymbols.h"
+#include "slang/ast/symbols/VariableSymbols.h"
 #include "slang/ast/TimingControl.h"
 #include "slang/ast/statements/MiscStatements.h"
 #include "slang/ast/expressions/MiscExpressions.h"
@@ -37,18 +40,104 @@ void ClockTreeAnalyzer::loadSdc(const SdcConstraints& sdc) {
     sdc_ = sdc;
 }
 
+// Defined with the PLL / ICG detectors below.
+static bool isPLLName(const std::string& name);
+static bool isICGName(const std::string& name);
+
 // ── Ac_cdc05: comb-driven clock detector ──
 
 namespace {
 
-bool isCombDriverExpr(const slang::ast::Expression& expr) {
+// Strip implicit conversions and conditionals whose condition is an
+// elaboration-time constant (`USE_B ? clk_b : clk_a` with a parameter): those
+// select one clock statically, so there is no runtime mux and no glitch.
+const slang::ast::Expression& runtimeDriver(const slang::ast::Expression& expr) {
     using EK = slang::ast::ExpressionKind;
     const auto* current = &expr;
-    while (current->kind == EK::Conversion)
-        current = &current->as<slang::ast::ConversionExpression>().operand();
-    return current->kind == EK::ConditionalOp ||
-           current->kind == EK::BinaryOp ||
-           current->kind == EK::UnaryOp;
+    for (int depth = 0; depth < 64; ++depth) {
+        if (current->kind == EK::Conversion) {
+            current = &current->as<slang::ast::ConversionExpression>().operand();
+        } else if (current->kind == EK::ConditionalOp) {
+            const auto* chosen = current->as<slang::ast::ConditionalExpression>().knownSide();
+            if (!chosen)
+                break;
+            current = chosen;
+        } else {
+            break;
+        }
+    }
+    return *current;
+}
+
+bool isCombDriverExpr(const slang::ast::Expression& expr) {
+    using EK = slang::ast::ExpressionKind;
+    const auto& driver = runtimeDriver(expr);
+    return driver.kind == EK::ConditionalOp || driver.kind == EK::BinaryOp || driver.kind == EK::UnaryOp;
+}
+
+// `sel ? a : b` with a runtime select (through implicit conversions): the
+// clock-mux shape that the child-instance check looks for. Gates and
+// inverters inside cells (ICG wrappers, prim_clock_inv, ...) are left to the
+// gated-clock handling.
+bool isClockMuxExpr(const slang::ast::Expression& expr) {
+    return runtimeDriver(expr).kind == slang::ast::ExpressionKind::ConditionalOp;
+}
+
+// Symbol on the receiving side of an output port connection (`.o(net)`).
+const slang::ast::Symbol* outputConnectionSymbol(const slang::ast::PortConnection& conn) {
+    const auto* expr = conn.getExpression();
+    if (!expr)
+        return nullptr;
+    if (expr->kind == slang::ast::ExpressionKind::Assignment)
+        expr = &expr->as<slang::ast::AssignmentExpression>().left();
+    if (expr->kind != slang::ast::ExpressionKind::NamedValue)
+        return nullptr;
+    return &expr->as<slang::ast::NamedValueExpression>().symbol;
+}
+
+// True when `child` drives its output `port` from a combinational clock mux
+// (continuous assign or net initializer), directly or through a nested
+// instance output. Registered glitch-free mux cells are trusted, as are
+// recognized clock gates and PLLs, which have their own clock modelling.
+bool childDrivesPortCombinationally(const slang::ast::InstanceSymbol& child, const slang::ast::PortSymbol& port,
+                                    const std::unordered_set<std::string>& safe_mux_cells, int depth) {
+    if (depth > 32)
+        return false;
+    const std::string def_name(child.getDefinition().name);
+    if (safe_mux_cells.count(def_name) || isICGName(def_name) || isPLLName(def_name))
+        return false;
+    const slang::ast::Symbol* internal = port.internalSymbol;
+    if (!internal)
+        return false;
+    for (const auto& member : instanceMembers(child.body)) {
+        if (member.kind == slang::ast::SymbolKind::ContinuousAssign) {
+            const auto& assignRaw = member.as<slang::ast::ContinuousAssignSymbol>().getAssignment();
+            if (assignRaw.kind != slang::ast::ExpressionKind::Assignment)
+                continue;
+            const auto& assign = assignRaw.as<slang::ast::AssignmentExpression>();
+            if (assign.left().kind == slang::ast::ExpressionKind::NamedValue &&
+                &assign.left().as<slang::ast::NamedValueExpression>().symbol == internal &&
+                isClockMuxExpr(assign.right()))
+                return true;
+        } else if (member.kind == slang::ast::SymbolKind::Net && &member == internal) {
+            const auto* init = member.as<slang::ast::NetSymbol>().getInitializer();
+            if (init && isClockMuxExpr(*init))
+                return true;
+        } else if (member.kind == slang::ast::SymbolKind::Instance) {
+            const auto& grandchild = member.as<slang::ast::InstanceSymbol>();
+            for (const auto* conn : grandchild.getPortConnections()) {
+                if (!conn || conn->port.kind != slang::ast::SymbolKind::Port)
+                    continue;
+                const auto& inner = conn->port.as<slang::ast::PortSymbol>();
+                if (inner.direction != slang::ast::ArgumentDirection::Out)
+                    continue;
+                if (outputConnectionSymbol(*conn) == internal &&
+                    childDrivesPortCombinationally(grandchild, inner, safe_mux_cells, depth + 1))
+                    return true;
+            }
+        }
+    }
+    return false;
 }
 
 void scanInstanceForUnsafeClockDrivers(
@@ -75,7 +164,7 @@ void scanInstanceForUnsafeClockDrivers(
     // Catches `BUFGCTRL u_mux (.O(clk_mux), ...);` where clk_mux later
     // drives flops.
     std::unordered_set<std::string> safe_driven_wires;
-    for (auto& member : inst.body.members()) {
+    for (auto& member : instanceMembers(inst.body)) {
         if (member.kind != slang::ast::SymbolKind::Instance) continue;
         auto& child = member.as<slang::ast::InstanceSymbol>();
         std::string def_name(child.getDefinition().name);
@@ -103,8 +192,40 @@ void scanInstanceForUnsafeClockDrivers(
         }
     }
 
+    auto markUnsafe = [&](const std::string& wire) {
+        const auto path = inst.getHierarchicalPath() + "." + wire;
+        const auto branch = clock_db.gate_branches.find(path);
+        if (branch != clock_db.gate_branches.end() && branch->second.gated)
+            return;
+        const auto net = clock_db.net_by_path.find(path);
+        for (auto& src : clock_db.sources) {
+            if (net != clock_db.net_by_path.end() && net->second->source != src.get())
+                continue;
+            if (src->origin_signal != wire && src->name != wire)
+                continue;
+            // Skip SDC-declared clocks: a user that wrote
+            // create_generated_clock for this signal asserts it is a
+            // properly modelled clock and the synthesis flow will
+            // honour it. Same for Primary (top-port) clocks -- if a
+            // continuous assign drives a top port that's a degenerate
+            // case outside this rule's scope.
+            if (src->type == ClockSource::Type::Generated || src->type == ClockSource::Type::Primary)
+                continue;
+            src->is_unsafe_comb_clock = true;
+        }
+    };
+
     // Walk continuous assigns: `assign <clock_lhs> = <comb_rhs>;`.
     for (auto& member : inst.body.members()) {
+        if (member.kind == slang::ast::SymbolKind::Net) {
+            const auto& net = member.as<slang::ast::NetSymbol>();
+            const std::string lhs(net.name);
+            if (clock_signals.count(lhs) && !safe_driven_wires.count(lhs)) {
+                if (const auto* value = net.getInitializer(); value && isCombDriverExpr(*value))
+                    markUnsafe(lhs);
+            }
+            continue;
+        }
         if (member.kind != slang::ast::SymbolKind::ContinuousAssign) continue;
         auto& ca = member.as<slang::ast::ContinuousAssignSymbol>();
         auto& assignRaw = ca.getAssignment();
@@ -116,24 +237,37 @@ void scanInstanceForUnsafeClockDrivers(
         if (!clock_signals.count(lhs)) continue;
         if (safe_driven_wires.count(lhs)) continue;
         if (!isCombDriverExpr(assign.right())) continue;
-        for (auto& src : clock_db.sources) {
-            if (src->origin_signal != lhs && src->name != lhs) continue;
-            // Skip SDC-declared clocks: a user that wrote
-            // create_generated_clock for this signal asserts it is a
-            // properly modelled clock and the synthesis flow will
-            // honour it. Same for Primary (top-port) clocks -- if a
-            // continuous assign drives a top port that's a degenerate
-            // case outside this rule's scope.
-            if (src->type == ClockSource::Type::Generated ||
-                src->type == ClockSource::Type::Primary)
+        markUnsafe(lhs);
+    }
+
+    // A clock net driven by the output of a child instance whose own body
+    // muxes clocks with `sel ? a : b` is just as glitch-prone as a local
+    // assign. Registered glitch-free mux cells (--glitch-free-mux-cell /
+    // --cdc-config) are the trusted exception.
+    for (auto& member : instanceMembers(inst.body)) {
+        if (member.kind != slang::ast::SymbolKind::Instance)
+            continue;
+        auto& child = member.as<slang::ast::InstanceSymbol>();
+        for (auto* conn : child.getPortConnections()) {
+            if (!conn || conn->port.kind != slang::ast::SymbolKind::Port)
                 continue;
-            src->is_unsafe_comb_clock = true;
+            auto& port_sym = conn->port.as<slang::ast::PortSymbol>();
+            if (port_sym.direction != slang::ast::ArgumentDirection::Out)
+                continue;
+            const auto* driven = outputConnectionSymbol(*conn);
+            if (!driven)
+                continue;
+            const std::string wire(driven->name);
+            if (!clock_signals.count(wire) || safe_driven_wires.count(wire))
+                continue;
+            if (childDrivesPortCombinationally(child, port_sym, safe_mux_cells, 0))
+                markUnsafe(wire);
         }
     }
 
     // Recurse into child instances; generate blocks rarely host clock
     // muxes but include them for completeness.
-    for (auto& member : inst.body.members()) {
+    for (auto& member : instanceMembers(inst.body)) {
         if (member.kind == slang::ast::SymbolKind::Instance) {
             scanInstanceForUnsafeClockDrivers(
                 member.as<slang::ast::InstanceSymbol>(), clock_db, safe_mux_cells);
@@ -149,6 +283,124 @@ void ClockTreeAnalyzer::detectUnsafeCombClocks() {
         if (!inst) continue;
         scanInstanceForUnsafeClockDrivers(*inst, clock_db_, safe_mux_cells_);
     }
+}
+
+std::vector<SdcDiagnostic> ClockTreeAnalyzer::checkSdcTargets() const {
+    std::vector<SdcDiagnostic> diagnostics;
+    if (!sdc_)
+        return diagnostics;
+
+    // Resolve "u_a/u_b/pin" (or a top-level "port") against every top
+    // instance. '.' separates levels too ("g_cg[0].u_cg/clk_o"). An index on
+    // an inner level selects a generate-array entry or instance-array element;
+    // an index on the last level is a bit select, looked up by its base name.
+    // Returns nullopt when the target cannot be checked statically.
+    auto exists = [&](const std::string& target) -> std::optional<bool> {
+        std::vector<std::string> parts;
+        std::string current;
+        int bracketDepth = 0;
+        for (const char ch : target) {
+            if (ch == '[')
+                ++bracketDepth;
+            else if (ch == ']' && bracketDepth > 0)
+                --bracketDepth;
+            if (bracketDepth == 0 && (ch == '/' || ch == '.')) {
+                parts.push_back(std::move(current));
+                current.clear();
+            } else {
+                current += ch;
+            }
+        }
+        parts.push_back(std::move(current));
+
+        // "name[1][2]" -> base "name", indices {1, 2}; nullopt when an index
+        // is not a plain integer (a parameter name, a range, ...).
+        auto splitIndices = [](const std::string& part, std::string& base) -> std::optional<std::vector<int32_t>> {
+            std::vector<int32_t> indices;
+            const auto bracket = part.find('[');
+            base = part.substr(0, bracket);
+            for (size_t pos = bracket; pos != std::string::npos; pos = part.find('[', pos)) {
+                const auto close = part.find(']', pos);
+                if (close == std::string::npos)
+                    return std::nullopt;
+                const std::string text = part.substr(pos + 1, close - pos - 1);
+                if (text.empty() || text.find_first_not_of("0123456789") != std::string::npos || text.size() > 9)
+                    return std::nullopt;
+                indices.push_back(static_cast<int32_t>(std::stol(text)));
+                pos = close + 1;
+            }
+            return indices;
+        };
+
+        bool uncheckable = false;
+        for (const auto* top : compilation_.getRoot().topInstances) {
+            if (!top)
+                continue;
+            const slang::ast::Scope* scope = &top->body;
+            for (size_t i = 0; i < parts.size() && scope; ++i) {
+                std::string base;
+                const auto indices = splitIndices(parts[i], base);
+                const bool last = i + 1 == parts.size();
+                if (!indices && !last) {
+                    uncheckable = true;
+                    break;
+                }
+                const slang::ast::Symbol* symbol = base.empty() ? nullptr : scope->find(base);
+                if (!symbol)
+                    break;
+                if (last)
+                    return true;
+                for (const auto index : *indices) {
+                    if (!symbol)
+                        break;
+                    if (symbol->kind == slang::ast::SymbolKind::GenerateBlockArray) {
+                        const slang::ast::Symbol* entry = nullptr;
+                        for (const auto* candidate : symbol->as<slang::ast::GenerateBlockArraySymbol>().entries) {
+                            if (candidate && candidate->arrayIndex && candidate->arrayIndex->as<int32_t>() == index) {
+                                entry = candidate;
+                                break;
+                            }
+                        }
+                        symbol = entry;
+                    } else if (symbol->kind == slang::ast::SymbolKind::InstanceArray) {
+                        const auto& array = symbol->as<slang::ast::InstanceArraySymbol>();
+                        symbol = array.range.containsPoint(index)
+                                     ? array.elements[static_cast<size_t>(array.range.translateIndex(index))]
+                                     : nullptr;
+                    } else {
+                        symbol = nullptr;
+                    }
+                }
+                if (!symbol)
+                    break;
+                if (symbol->kind == slang::ast::SymbolKind::Instance)
+                    scope = &symbol->as<slang::ast::InstanceSymbol>().body;
+                else if (symbol->kind == slang::ast::SymbolKind::GenerateBlock)
+                    scope = &symbol->as<slang::ast::GenerateBlockSymbol>();
+                else
+                    scope = nullptr;
+            }
+        }
+        if (uncheckable)
+            return std::nullopt;
+        return false;
+    };
+    auto check = [&](const char* command, const std::string& name, const std::string& kind, const std::string& target,
+                     size_t line) {
+        // Wildcards and unparsed selectors are outside the static subset; the
+        // parser keeps them verbatim, so only plain object names are checked.
+        if (target.empty() || kind.empty() || target.front() == '[' ||
+            target.find_first_of("*?{} \t$") != std::string::npos)
+            return;
+        if (exists(target) == false)
+            diagnostics.push_back({line, std::string(command) + " '" + name + "': get_" + kind + " '" + target +
+                                             "' matches no port, pin, or net in the design"});
+    };
+    for (const auto& clock : sdc_->clocks)
+        check("create_clock", clock.name, clock.target_kind, clock.target, clock.line);
+    for (const auto& clock : sdc_->generated_clocks)
+        check("create_generated_clock", clock.name, clock.target_kind, clock.target, clock.line);
+    return diagnostics;
 }
 
 void ClockTreeAnalyzer::analyze() {
@@ -270,12 +522,13 @@ void ClockTreeAnalyzer::propagateGeneratedPeriods() {
 }
 
 void ClockTreeAnalyzer::autoDetectClockPorts() {
-    auto& root = compilation_.getRoot();
-    for (auto& member : root.members()) {
-        if (member.kind != slang::ast::SymbolKind::Instance)
+    // Elaborated tops only: root.members() also holds slang's placeholder
+    // instances of modules nothing instantiates (under --top, the other
+    // modules of the same file); their ports are not design clocks.
+    for (const auto* top : compilation_.getRoot().topInstances) {
+        if (!top)
             continue;
-
-        auto& inst = member.as<slang::ast::InstanceSymbol>();
+        const auto& inst = *top;
         for (auto& port_member : inst.body.members()) {
             if (port_member.kind != slang::ast::SymbolKind::Port)
                 continue;
@@ -314,15 +567,6 @@ void ClockTreeAnalyzer::autoDetectClockPorts() {
 
 // Extract a parent-scope signal path from a port connection expression.
 static std::string extractSignalNameFromExpr(const slang::ast::Expression& expr) {
-    if (expr.kind == slang::ast::ExpressionKind::NamedValue) {
-        auto& named = expr.as<slang::ast::NamedValueExpression>();
-        return std::string(named.symbol.name);
-    }
-    if (expr.kind == slang::ast::ExpressionKind::MemberAccess) {
-        auto& member = expr.as<slang::ast::MemberAccessExpression>();
-        auto base = extractSignalNameFromExpr(member.value());
-        return base.empty() ? std::string{} : base + "." + std::string(member.member.name);
-    }
     if (expr.kind == slang::ast::ExpressionKind::Conversion)
         return extractSignalNameFromExpr(expr.as<slang::ast::ConversionExpression>().operand());
     // Output port connections are modeled as Assignment: wire = port_internal
@@ -330,7 +574,7 @@ static std::string extractSignalNameFromExpr(const slang::ast::Expression& expr)
         auto& assign = expr.as<slang::ast::AssignmentExpression>();
         return extractSignalNameFromExpr(assign.left());
     }
-    return "";
+    return extractSignalName(expr);
 }
 
 static ClockSource* rootSource(ClockSource* source) {
@@ -547,21 +791,151 @@ static const slang::ast::AssignmentExpression* soleUnconditionalAssignment(const
     return nullptr;
 }
 
+// Keep this proof separate from root provenance. A divider, mux, or
+// unrecognized gate must never be traversed just because its root is known.
+struct GatePaths {
+    using Branch = ClockDatabase::GateBranch;
+    std::unordered_map<std::string, Branch> parents;
+    std::unordered_set<std::string> origins;
+    std::unordered_map<std::string, std::string> lowLatches;
+    struct AndGate {
+        std::string output, lhs, rhs;
+    };
+    std::vector<AndGate> gates;
+
+    void driver(const std::string& output, const std::string& input, bool gated = false) {
+        auto [it, inserted] = parents.emplace(output, Branch{input, gated});
+        if (!inserted)
+            it->second.origin.clear(); // multiple drivers
+    }
+
+    void latch(const slang::ast::Statement& body, const std::string& path) {
+        using namespace slang::ast;
+        const auto* stmt = &body;
+        while (const auto* block = stmt->as_if<BlockStatement>())
+            stmt = &block->body;
+        const auto* cond = stmt->as_if<ConditionalStatement>();
+        if (!cond || cond->ifFalse || cond->conditions.size() != 1 || cond->conditions.front().pattern)
+            return;
+        const auto* write = soleUnconditionalAssignment(cond->ifTrue);
+        if (!write || write->timingControl || write->isCompound() || write->left().kind != ExpressionKind::NamedValue ||
+            write->left().type->getBitWidth() != 1)
+            return;
+        auto clock = oneBitInversionSource(*cond->conditions.front().expr, path);
+        auto held = directAliasPathFromExpr(write->left(), path);
+        if (!clock.empty() && !held.empty())
+            lowLatches[held] = clock;
+    }
+
+    void resolve(std::unordered_set<std::string>& events, ClockDatabase& db) {
+        for (const auto& gate : gates) {
+            auto matches = [&](const auto& held, const auto& clock) {
+                const auto it = lowLatches.find(held);
+                return it != lowLatches.end() && it->second == clock;
+            };
+            if (matches(gate.lhs, gate.rhs))
+                driver(gate.output, gate.rhs, true);
+            else if (matches(gate.rhs, gate.lhs))
+                driver(gate.output, gate.lhs, true);
+            else {
+                driver(gate.output, {});
+                continue;
+            }
+            // The mux checker sees the driver, even when only a child
+            // port appears in an event control.
+            events.insert(gate.output);
+        }
+        for (const auto& event : events) {
+            std::unordered_set<std::string> seen;
+            Branch branch{event, false};
+            while (!branch.origin.empty() && seen.insert(branch.origin).second) {
+                if (origins.contains(branch.origin)) {
+                    db.gate_branches.emplace(event, branch);
+                    break;
+                }
+                auto it = parents.find(branch.origin);
+                if (it == parents.end())
+                    break;
+                branch.gated |= it->second.gated;
+                branch.origin = it->second.origin;
+            }
+        }
+    }
+};
+
 void ClockTreeAnalyzer::propagateTransparentAliases() {
+    GatePaths branches;
     // Direct assignments and directed port connections form a clock-alias
     // graph. Compute it before the ordinary top-down walk so a clock-manager
     // output can reach a consumer declared earlier in its parent module.
     // Conditional, arithmetic, and gated expressions are deliberately absent.
     std::unordered_map<std::string, std::vector<std::string>> aliases;
     std::unordered_map<std::string, std::vector<std::string>> root_edges;
+    std::unordered_map<std::string, std::vector<std::string>> selectedClockEdges;
     std::unordered_map<std::string, std::vector<std::string>> resetInversions;
     std::unordered_map<std::string, std::vector<std::string>> resetSelectedAliases;
     std::unordered_map<std::string, std::vector<std::string>> resetIndexedFieldAliases;
     std::unordered_map<std::string, ResetMuxInputs> resetMuxInputs;
-    auto addAlias = [&aliases, &root_edges](std::string from, std::string to) {
+    auto addAlias = [&](std::string from, std::string to, bool physical = true) {
         if (!from.empty() && !to.empty()) {
+            if (physical)
+                branches.driver(to, from);
             aliases[from].push_back(to);
             root_edges[std::move(from)].push_back(std::move(to));
+        }
+    };
+    std::unordered_set<std::string> usedClocks;
+    // Plain always blocks can sample a gated RAM clock, but a simulation
+    // helper must not cause its parent port to become a clock source.
+    std::unordered_set<std::string> plainEvents;
+    auto clockPath = [](const slang::ast::Expression& expr, const std::string& path) {
+        auto direct = directAliasPathFromExpr(expr, path);
+        if (direct.empty()) {
+            if (const auto selected = selectedIntegralElementPath(expr, path))
+                return selected->bit;
+        }
+        return direct;
+    };
+    // A net declaration assignment and a continuous assignment are the
+    // same connection. Keep clock bits distinct when a concatenation
+    // constructs a packed clock bus or a bundle of one-bit fields.
+    auto recordDriver = [&](const std::string& lhs, const slang::ast::Type& type, const slang::ast::Expression& value,
+                            const std::string& path) {
+        using namespace slang::ast;
+        if (lhs.empty())
+            return;
+        const auto input = clockPath(value, path);
+        addAlias(input, lhs);
+        const auto& rhs = value.unwrapImplicitConversions();
+        if (input.empty() && type.getBitWidth() == 1) {
+            const auto* op = rhs.as_if<BinaryExpression>();
+            if (op && op->op == BinaryOperator::BinaryAnd && op->left().type->getBitWidth() == 1 &&
+                op->right().type->getBitWidth() == 1)
+                branches.gates.push_back({lhs, clockPath(op->left(), path), clockPath(op->right(), path)});
+            else
+                branches.driver(lhs, {});
+        }
+        if (rhs.kind != ExpressionKind::Concatenation || !type.isIntegral() || !type.hasFixedRange() ||
+            type.getBitWidth() != rhs.type->getBitWidth())
+            return;
+        const auto operands = rhs.as<ConcatenationExpression>().operands();
+        if (operands.size() != type.getBitWidth())
+            return;
+        if (const auto* bundle = type.getCanonicalType().as_if<PackedStructType>()) {
+            for (const auto& field : bundle->membersOfType<FieldSymbol>()) {
+                if (field.getType().getBitWidth() == 1 && field.bitOffset < operands.size())
+                    addAlias(clockPath(*operands[operands.size() - 1 - field.bitOffset], path),
+                             lhs + "." + std::string(field.name));
+            }
+        } else {
+            auto range = type.getFixedRange();
+            if (range.fullWidth() != type.getBitWidth())
+                return;
+            int64_t index = range.left;
+            for (const auto* operand : operands) {
+                addAlias(clockPath(*operand, path), lhs + "[" + std::to_string(index) + "]");
+                index += range.left > range.right ? -1 : 1;
+            }
         }
     };
     auto recordResetInversion = [&](const slang::ast::AssignmentExpression& expr, const std::string& path) {
@@ -581,7 +955,7 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
         if (inst && !parent_path.empty()) {
             const std::string definition(inst->getDefinition().name);
             if (definition == "prim_clock_buf" || definition == "prim_generic_clock_buf") {
-                addAlias(path + ".clk_i", path + ".clk_o");
+                addAlias(path + ".clk_i", path + ".clk_o", false);
             } else if (definition == "prim_clock_mux2" || definition == "prim_generic_clock_mux2") {
                 auto hasPort = [&](const char* name, slang::ast::ArgumentDirection direction) {
                     for (const auto* member : inst->body.getPortList()) {
@@ -604,6 +978,8 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                 // Gate/divider output shares an origin, not a clock domain.
                 // This edge is never added to the transparent alias graph.
                 root_edges[path + ".clk_i"].push_back(path + ".clk_o");
+                if (definition == "prim_clock_div")
+                    branches.origins.insert(path + ".clk_o");
             }
             for (auto* conn : inst->getPortConnections()) {
                 if (!conn || conn->port.kind != slang::ast::SymbolKind::Port)
@@ -623,8 +999,14 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                         // the bit, plus its separate indexed FF candidate.
                         resetSelectedAliases[selectedBit->base].push_back(inner);
                         resetSelectedAliases[selectedBit->bit].push_back(inner);
+                        branches.driver(inner, selectedBit->bit);
+                        selectedClockEdges[selectedBit->bit].push_back(inner);
+                        root_edges[selectedBit->bit].push_back(inner);
                     } else if (port.direction == slang::ast::ArgumentDirection::Out) {
                         resetSelectedAliases[inner].push_back(selectedBit->bit);
+                        branches.driver(selectedBit->bit, inner);
+                        selectedClockEdges[inner].push_back(selectedBit->bit);
+                        root_edges[inner].push_back(selectedBit->bit);
                     }
                 }
                 if (outer.empty() && !selectedBit && port.direction == slang::ast::ArgumentDirection::In &&
@@ -699,26 +1081,48 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
             }
         }
 
-        for (const auto& member : scope.members()) {
+        for (const auto& member : instanceMembers(scope)) {
             if (member.kind == slang::ast::SymbolKind::ContinuousAssign) {
                 const auto& assign = member.as<slang::ast::ContinuousAssignSymbol>().getAssignment();
                 if (assign.kind != slang::ast::ExpressionKind::Assignment)
                     continue;
                 const auto& expr = assign.as<slang::ast::AssignmentExpression>();
-                auto lhs = directAliasPathFromExpr(expr.left(), path);
-                auto rhs = directAliasPathFromExpr(expr.right(), path);
-                if (!lhs.empty() && !rhs.empty())
-                    addAlias(std::move(rhs), std::move(lhs));
+                recordDriver(clockPath(expr.left(), path), *expr.left().type, expr.right(), path);
                 recordResetInversion(expr, path);
+            } else if (member.kind == slang::ast::SymbolKind::Net) {
+                const auto& net = member.as<slang::ast::NetSymbol>();
+                if (const auto* value = net.getInitializer())
+                    recordDriver(net.getHierarchicalPath(), net.getType(), *value, path);
             } else if (member.kind == slang::ast::SymbolKind::ProceduralBlock) {
                 const auto& block = member.as<slang::ast::ProceduralBlockSymbol>();
+                if (block.procedureKind == slang::ast::ProceduralBlockKind::AlwaysFF ||
+                    block.procedureKind == slang::ast::ProceduralBlockKind::Always) {
+                    using namespace slang::ast;
+                    const auto* timed = block.getBody().as_if<TimedStatement>();
+                    if (!timed)
+                        continue;
+                    auto event = [&](const TimingControl& control) {
+                        const auto* signal = control.as_if<SignalEventControl>();
+                        if (signal && signal->edge != EdgeKind::None)
+                            (block.procedureKind == ProceduralBlockKind::AlwaysFF ? usedClocks : plainEvents)
+                                .insert(clockPath(signal->expr, path));
+                    };
+                    if (const auto* list = timed->timing.as_if<EventListControl>()) {
+                        for (const auto* item : list->events)
+                            if (item)
+                                event(*item);
+                    } else
+                        event(timed->timing);
+                }
+                if (block.procedureKind == slang::ast::ProceduralBlockKind::AlwaysLatch)
+                    branches.latch(block.getBody(), path);
                 if (block.procedureKind == slang::ast::ProceduralBlockKind::AlwaysComb) {
                     if (const auto* assignment = soleUnconditionalAssignment(block.getBody()))
                         recordResetInversion(*assignment, path);
                 }
             } else if (member.kind == slang::ast::SymbolKind::Instance) {
                 const auto& child = member.as<slang::ast::InstanceSymbol>();
-                self(self, child.body, path + "." + std::string(child.name), path, &child);
+                self(self, child.body, path + "." + instanceName(child), path, &child);
             } else if (member.kind == slang::ast::SymbolKind::GenerateBlock) {
                 const auto& block = member.as<slang::ast::GenerateBlockSymbol>();
                 if (block.isUninstantiated)
@@ -730,10 +1134,7 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                 for (const auto* entry : array.entries) {
                     if (!entry || entry->isUninstantiated)
                         continue;
-                    std::string name = entry->getExternalName();
-                    if (name.empty())
-                        name = std::string(array.name);
-                    self(self, *entry, path + "." + name, path, nullptr);
+                    self(self, *entry, path + "." + generateBlockName(*entry), path, nullptr);
                 }
             }
         }
@@ -748,11 +1149,16 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
             continue;
         const std::string top_path(top->name);
         visitScope(visitScope, top->body, top_path, "", top);
-        std::unordered_set<std::string> top_ports;
+        std::unordered_set<std::string> top_ports, top_inputs;
         for (const auto& member : top->body.members()) {
-            if (member.kind == slang::ast::SymbolKind::Port)
+            if (member.kind == slang::ast::SymbolKind::Port) {
                 top_ports.insert(std::string(member.name));
+                if (member.as<slang::ast::PortSymbol>().direction == slang::ast::ArgumentDirection::In)
+                    top_inputs.insert(std::string(member.name));
+            }
         }
+        for (const auto& input : top_inputs)
+            branches.origins.insert(top_path + "." + input);
         for (const auto& source : clock_db_.sources) {
             const auto& origin = source->origin_signal;
             if (origin.empty())
@@ -776,21 +1182,57 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                     continue;
                 path = origin;
             }
+            if (source->type == ClockSource::Type::Generated)
+                branches.origins.insert(path);
             seeds.emplace_back(path, source.get());
             if (candidates[path].insert(source.get()).second)
                 pending.emplace_back(path, source.get());
+        }
+        // A nonstandard input or a bit of a packed input may first be
+        // identified as a clock at an event. Seed that exact path before
+        // following aliases so the input and its copies share a domain.
+        std::vector<std::string> eventInputs;
+        for (const auto& [from, targets] : aliases) {
+            if (candidates.contains(from) || !from.starts_with(top_path + "."))
+                continue;
+            const auto input = from.substr(top_path.size() + 1);
+            if (!top_inputs.contains(input.substr(0, input.find_first_of("[."))) || isResetName(input))
+                continue;
+            auto drivesClock = [&](const auto& signal) { return usedClocks.contains(signal); };
+            if (!drivesClock(from) && !std::ranges::any_of(targets, drivesClock)) {
+                const auto selected = selectedClockEdges.find(from);
+                if (selected == selectedClockEdges.end() || !std::ranges::any_of(selected->second, drivesClock))
+                    continue;
+            }
+            eventInputs.push_back(from);
+        }
+        std::sort(eventInputs.begin(), eventInputs.end());
+        for (const auto& from : eventInputs) {
+            auto source = std::make_unique<ClockSource>();
+            source->id = "auto_port_" + from;
+            source->name = from.substr(top_path.size() + 1);
+            source->type = ClockSource::Type::AutoDetected;
+            source->origin_signal = from;
+            auto* clock = clock_db_.addSource(std::move(source));
+            seeds.emplace_back(from, clock);
+            candidates[from].insert(clock);
+            pending.emplace_back(from, clock);
         }
     }
 
     while (!pending.empty()) {
         auto [path, source] = std::move(pending.front());
         pending.pop_front();
-        auto it = aliases.find(path);
-        if (it == aliases.end())
-            continue;
-        for (const auto& next : it->second) {
-            if (candidates[next].insert(source).second)
-                pending.emplace_back(next, source);
+        // Selected port edges are clock-transparent but must stay out
+        // of the whole-signal aliases used by reset analysis.
+        for (const auto* graph : {&aliases, &selectedClockEdges}) {
+            auto it = graph->find(path);
+            if (it == graph->end())
+                continue;
+            for (const auto& next : it->second) {
+                if (candidates[next].insert(source).second)
+                    pending.emplace_back(next, source);
+            }
         }
     }
 
@@ -829,6 +1271,8 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
         if (sources.size() == 1)
             clock_db_.root_by_path[path] = *sources.begin();
     }
+    usedClocks.merge(plainEvents);
+    branches.resolve(usedClocks, clock_db_);
     clock_db_.directed_aliases = std::move(aliases);
     clock_db_.reset_inversions = std::move(resetInversions);
     clock_db_.reset_selected_aliases = std::move(resetSelectedAliases);
@@ -847,11 +1291,9 @@ void ClockTreeAnalyzer::propagateFromRoot() {
         top_nets[src->origin_signal] = net_ptr;
     }
 
-    auto& root = compilation_.getRoot();
-    for (auto& member : root.members()) {
-        if (member.kind == slang::ast::SymbolKind::Instance) {
-            propagateInstance(member.as<slang::ast::InstanceSymbol>(), top_nets);
-        }
+    for (const auto* top : compilation_.getRoot().topInstances) {
+        if (top)
+            propagateInstance(*top, top_nets);
     }
 }
 
@@ -860,9 +1302,7 @@ void ClockTreeAnalyzer::propagateInstance(
     const std::unordered_map<std::string, ClockNet*>& parent_nets,
     const std::string& hier_prefix)
 {
-    std::string inst_path = hier_prefix.empty()
-        ? std::string(inst.name)
-        : hier_prefix + "." + std::string(inst.name);
+    std::string inst_path = hier_prefix.empty() ? instanceName(inst) : hier_prefix + "." + instanceName(inst);
     std::unordered_map<std::string, ClockNet*> local_nets;
 
     auto port_connections = inst.getPortConnections();
@@ -980,7 +1420,7 @@ void ClockTreeAnalyzer::propagateChildren(
     const std::unordered_map<std::string, ClockNet*>& local_nets,
     const std::string& inst_path)
 {
-    for (auto& member : scope.members()) {
+    for (auto& member : instanceMembers(scope)) {
         if (member.kind == slang::ast::SymbolKind::Instance) {
             auto& child = member.as<slang::ast::InstanceSymbol>();
             propagateInstance(child, local_nets, inst_path);
@@ -1000,10 +1440,7 @@ void ClockTreeAnalyzer::propagateChildren(
             auto& arr = member.as<slang::ast::GenerateBlockArraySymbol>();
             for (auto* entry : arr.entries) {
                 if (!entry || entry->isUninstantiated) continue;
-                std::string entry_name = entry->getExternalName();
-                if (entry_name.empty())
-                    entry_name = std::string(arr.name);
-                std::string entry_path = inst_path + "." + entry_name;
+                std::string entry_path = inst_path + "." + generateBlockName(*entry);
                 propagateChildren(*entry, local_nets, entry_path);
             }
         }
@@ -1072,10 +1509,13 @@ void ClockTreeAnalyzer::collectSensitivityClocks(
                 continue;
             }
 
-            // Check if there's already a source for this clock
+            // A computed local clock belongs to its declaration. Merging
+            // equal leaf names here can hide crossings between two cells.
+            const auto origin = inst.isTopLevel() ? sig_name : inst_path + "." + sig_name;
             ClockSource* found_source = nullptr;
             for (auto& src : clock_db_.sources) {
-                if (src->origin_signal == sig_name || src->name == sig_name) {
+                if (src->origin_signal == origin ||
+                    (src->type != ClockSource::Type::AutoDetected && src->name == sig_name)) {
                     found_source = src.get();
                     break;
                 }
@@ -1084,10 +1524,10 @@ void ClockTreeAnalyzer::collectSensitivityClocks(
             // If no source found and it looks like a clock, create auto-detected
             if (!found_source && looks_clock) {
                 auto src = std::make_unique<ClockSource>();
-                src->id = "auto_sens_" + sig_name;
+                src->id = "auto_sens_" + origin;
                 src->name = sig_name;
                 src->type = ClockSource::Type::AutoDetected;
-                src->origin_signal = sig_name;
+                src->origin_signal = origin;
                 found_source = clock_db_.addSource(std::move(src));
             }
 
@@ -1116,11 +1556,9 @@ static bool isPLLName(const std::string& name) {
 }
 
 void ClockTreeAnalyzer::detectPLLOutputs() {
-    auto& root = compilation_.getRoot();
-    for (auto& member : root.members()) {
-        if (member.kind != slang::ast::SymbolKind::Instance) continue;
-        auto& inst = member.as<slang::ast::InstanceSymbol>();
-        detectPLLOutputsInInstance(inst, std::string(inst.name));
+    for (const auto* top : compilation_.getRoot().topInstances) {
+        if (top)
+            detectPLLOutputsInInstance(*top, std::string(top->name));
     }
 }
 
@@ -1128,10 +1566,10 @@ void ClockTreeAnalyzer::detectPLLOutputsInInstance(
     const slang::ast::InstanceSymbol& inst,
     const std::string& inst_path)
 {
-    for (auto& member : inst.body.members()) {
+    for (auto& member : instanceMembers(inst.body)) {
         if (member.kind != slang::ast::SymbolKind::Instance) continue;
         auto& child = member.as<slang::ast::InstanceSymbol>();
-        std::string child_path = inst_path + "." + std::string(child.name);
+        std::string child_path = inst_path + "." + instanceName(child);
 
         auto& def = child.getDefinition();
         std::string def_name(def.name);
@@ -1183,14 +1621,12 @@ void ClockTreeAnalyzer::collectUsedClockNames() {
     auto& root = compilation_.getRoot();
     for (auto* inst : root.topInstances) {
         if (!inst) continue;
-        collectUsedClockNamesInInstance(*inst);
+        collectUsedClockNamesInInstance(inst->body);
     }
 }
 
-void ClockTreeAnalyzer::collectUsedClockNamesInInstance(
-    const slang::ast::InstanceSymbol& inst)
-{
-    for (auto& member : inst.body.members()) {
+void ClockTreeAnalyzer::collectUsedClockNamesInInstance(const slang::ast::Scope& scope) {
+    for (auto& member : instanceMembers(scope)) {
         if (member.kind == slang::ast::SymbolKind::ProceduralBlock) {
             auto& block = member.as<slang::ast::ProceduralBlockSymbol>();
             if (block.procedureKind != slang::ast::ProceduralBlockKind::AlwaysFF &&
@@ -1221,7 +1657,15 @@ void ClockTreeAnalyzer::collectUsedClockNamesInInstance(
 
         if (member.kind == slang::ast::SymbolKind::Instance) {
             auto& child = member.as<slang::ast::InstanceSymbol>();
-            collectUsedClockNamesInInstance(child);
+            collectUsedClockNamesInInstance(child.body);
+        } else if (member.kind == slang::ast::SymbolKind::GenerateBlock) {
+            auto& gen = member.as<slang::ast::GenerateBlockSymbol>();
+            if (!gen.isUninstantiated)
+                collectUsedClockNamesInInstance(gen);
+        } else if (member.kind == slang::ast::SymbolKind::GenerateBlockArray) {
+            for (auto* entry : member.as<slang::ast::GenerateBlockArraySymbol>().entries)
+                if (entry && !entry->isUninstantiated)
+                    collectUsedClockNamesInInstance(*entry);
         }
     }
 }
@@ -1235,19 +1679,14 @@ void ClockTreeAnalyzer::detectClockDividers() {
     // then trips Ac_cdc09 "clock as data" cautions).
     collectUsedClockNames();
 
-    auto& root = compilation_.getRoot();
-    for (auto& member : root.members()) {
-        if (member.kind != slang::ast::SymbolKind::Instance) continue;
-        auto& inst = member.as<slang::ast::InstanceSymbol>();
-        detectClockDividersInInstance(inst, std::string(inst.name));
+    for (const auto* top : compilation_.getRoot().topInstances) {
+        if (top)
+            detectClockDividersInInstance(top->body, std::string(top->name));
     }
 }
 
-void ClockTreeAnalyzer::detectClockDividersInInstance(
-    const slang::ast::InstanceSymbol& inst,
-    const std::string& inst_path)
-{
-    for (auto& member : inst.body.members()) {
+void ClockTreeAnalyzer::detectClockDividersInInstance(const slang::ast::Scope& scope, const std::string& inst_path) {
+    for (auto& member : instanceMembers(scope)) {
         if (member.kind == slang::ast::SymbolKind::ProceduralBlock) {
             auto& block = member.as<slang::ast::ProceduralBlockSymbol>();
             if (block.procedureKind != slang::ast::ProceduralBlockKind::AlwaysFF &&
@@ -1294,8 +1733,17 @@ void ClockTreeAnalyzer::detectClockDividersInInstance(
         // Recurse into child instances
         if (member.kind == slang::ast::SymbolKind::Instance) {
             auto& child = member.as<slang::ast::InstanceSymbol>();
-            std::string child_path = inst_path + "." + std::string(child.name);
-            detectClockDividersInInstance(child, child_path);
+            std::string child_path = inst_path + "." + instanceName(child);
+            detectClockDividersInInstance(child.body, child_path);
+        } else if (member.kind == slang::ast::SymbolKind::GenerateBlock) {
+            auto& gen = member.as<slang::ast::GenerateBlockSymbol>();
+            const std::string name = gen.getExternalName();
+            if (!gen.isUninstantiated)
+                detectClockDividersInInstance(gen, name.empty() ? inst_path : inst_path + "." + name);
+        } else if (member.kind == slang::ast::SymbolKind::GenerateBlockArray) {
+            for (auto* entry : member.as<slang::ast::GenerateBlockArraySymbol>().entries)
+                if (entry && !entry->isUninstantiated)
+                    detectClockDividersInInstance(*entry, inst_path + "." + generateBlockName(*entry));
         }
     }
 }
@@ -1393,7 +1841,13 @@ void ClockTreeAnalyzer::checkTogglePattern(const slang::ast::Statement& stmt, co
                                 master_src = nullptr;
                         }
 
-                        const std::string divided_path = inst_path + "." + lhs;
+                        // The register's own scope: a module-level register
+                        // toggled inside a generate block is not under it.
+                        const auto& target = assign.left();
+                        const std::string divided_path =
+                            target.kind == EK::NamedValue
+                                ? target.as<slang::ast::NamedValueExpression>().symbol.getHierarchicalPath()
+                                : inst_path + "." + lhs;
                         ClockSource* divided_src = nullptr;
                         for (const auto& src : clock_db_.sources) {
                             if (src->origin_signal != divided_path)
@@ -1403,6 +1857,16 @@ void ClockTreeAnalyzer::checkTogglePattern(const slang::ast::Statement& stmt, co
                             if (src->type == ClockSource::Type::Generated)
                                 break;
                         }
+                        // The sensitivity scan registers a flop's clock by its
+                        // unqualified name; when that source is this net's
+                        // alone, it is the divided clock (not a second
+                        // `<lhs>_div2` source beside an empty `<lhs>` domain).
+                        if (auto net = clock_db_.net_by_path.find(divided_path);
+                            !divided_src && net != clock_db_.net_by_path.end() && net->second->source &&
+                            net->second->source->type == ClockSource::Type::AutoDetected &&
+                            std::count_if(clock_db_.nets.begin(), clock_db_.nets.end(),
+                                          [&](const auto& other) { return other->source == net->second->source; }) == 1)
+                            divided_src = net->second->source;
                         if (divided_src && divided_src->type != ClockSource::Type::AutoDetected)
                             break;
                         if (master_src == divided_src)
@@ -1499,11 +1963,9 @@ static bool isICGName(const std::string& name) {
 }
 
 void ClockTreeAnalyzer::detectClockGates() {
-    auto& root = compilation_.getRoot();
-    for (auto& member : root.members()) {
-        if (member.kind != slang::ast::SymbolKind::Instance) continue;
-        auto& inst = member.as<slang::ast::InstanceSymbol>();
-        detectClockGatesInInstance(inst, std::string(inst.name));
+    for (const auto* top : compilation_.getRoot().topInstances) {
+        if (top)
+            detectClockGatesInInstance(*top, std::string(top->name));
     }
 }
 
@@ -1511,10 +1973,10 @@ void ClockTreeAnalyzer::detectClockGatesInInstance(
     const slang::ast::InstanceSymbol& inst,
     const std::string& inst_path)
 {
-    for (auto& member : inst.body.members()) {
+    for (auto& member : instanceMembers(inst.body)) {
         if (member.kind != slang::ast::SymbolKind::Instance) continue;
         auto& child = member.as<slang::ast::InstanceSymbol>();
-        std::string child_path = inst_path + "." + std::string(child.name);
+        std::string child_path = inst_path + "." + instanceName(child);
 
         // Check definition name for ICG patterns
         auto& def = child.getDefinition();
@@ -1564,41 +2026,15 @@ void ClockTreeAnalyzer::detectClockGatesInInstance(
                 // No explicit generated-clock net was found for this output.
                 auto net = std::make_unique<ClockNet>();
                 net->hier_path = output_path;
-                net->source = nullptr;
+                // A cell name cannot prove that its output is the input clock.
+                // Keep it distinct until the crossing has a verified gate path.
+                auto clock = std::make_unique<ClockSource>();
+                clock->id = "auto_gate_" + output_path;
+                clock->name = clock_out_signal;
+                clock->origin_signal = output_path;
+                net->source = clock_db_.addSource(std::move(clock));
                 net->is_gated = true;
                 net->gate_enable = enable_signal;
-                // Try to find the source from input clock port
-                for (auto* conn : child.getPortConnections()) {
-                    if (!conn) continue;
-                    std::string port_name(conn->port.name);
-                    std::string lower_port = port_name;
-                    std::transform(lower_port.begin(), lower_port.end(),
-                                   lower_port.begin(),
-                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                    if ((lower_port.find("clk") != std::string::npos ||
-                         lower_port.find("ck") != std::string::npos) &&
-                        lower_port.find("out") == std::string::npos &&
-                        lower_port != "q" && lower_port != "gclk" &&
-                        lower_port != "eclk") {
-                        auto* expr = conn->getExpression();
-                        if (expr) {
-                            std::string in_clk = extractSignalNameFromExpr(*expr);
-                            if (auto known = clock_db_.net_by_path.find(inst_path + "." + in_clk);
-                                known != clock_db_.net_by_path.end()) {
-                                net->source = known->second->source;
-                                break;
-                            }
-                            for (auto& src : clock_db_.sources) {
-                                if (src->origin_signal == in_clk ||
-                                    src->name == in_clk) {
-                                    net->source = src.get();
-                                    break;
-                                }
-                            }
-                        }
-                        break;
-                    }
-                }
                 clock_db_.addNet(std::move(net));
             }
         }
@@ -1732,8 +2168,7 @@ void ClockTreeAnalyzer::inferRelationships() {
                     {a, b, DomainRelationship::Type::Divided});
             } else {
                 // Different root sources → assume async
-                clock_db_.relationships.push_back(
-                    {a, b, DomainRelationship::Type::Asynchronous});
+                clock_db_.relationships.push_back({a, b, DomainRelationship::Type::Asynchronous, false, true});
             }
         }
     }

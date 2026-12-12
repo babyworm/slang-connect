@@ -533,13 +533,11 @@ TEST_CASE("CdcRunner: fixed mux select follows only its elaborated reset input",
     }
 }
 
-TEST_CASE("CdcRunner: --sync-stages=3 downgrades 2-FF chain from INFO to CAUTION",
-          "[cdc][runner][sync_stages]") {
-    // Round 15 US-E01: a 2-FF synchronizer fixture (03_two_ff_sync)
-    // classifies as INFO at the default --sync-stages=2. Bumping
-    // the requirement to 3 stages makes that 2-FF chain
-    // structurally insufficient -- it is downgraded to CAUTION.
-    // Locks the CLI flag so a future refactor doesn't drop it.
+TEST_CASE("CdcRunner: --sync-stages=3 turns a 2-FF chain into a VIOLATION", "[cdc][runner][sync_stages]") {
+    // A 2-FF synchronizer fixture (03_two_ff_sync) is INFO at the default
+    // --sync-stages=2. Requiring 3 stages makes that chain insufficient; it
+    // is a VIOLATION and sets the exit code (it used to be a CAUTION, so
+    // the requirement was invisible without --strict).
     connect::CompilationSession session;
     std::vector<std::string> args = {"test", cdcFixture("03_two_ff_sync.sv")};
     REQUIRE(session.compile(args));
@@ -554,8 +552,6 @@ TEST_CASE("CdcRunner: --sync-stages=3 downgrades 2-FF chain from INFO to CAUTION
     int rc_def = cdccli::runCdcWithCompilation(session.compilation(), opts_def);
     CHECK(rc_def == 0);
 
-    // 3-stage requirement -> 2-FF is short; classification becomes
-    // CAUTION (caution count > 0, exit code stays 0 unless --strict).
     const auto out3 = fs::temp_directory_path() / "svlens_stages_3";
     fs::remove_all(out3);
     cdccli::CdcCliOptions opts3;
@@ -563,25 +559,21 @@ TEST_CASE("CdcRunner: --sync-stages=3 downgrades 2-FF chain from INFO to CAUTION
     opts3.format = "json";
     opts3.syncStages = 3;
     int rc3 = cdccli::runCdcWithCompilation(session.compilation(), opts3);
-    CHECK(rc3 == 0);  // CAUTION alone doesn't change exit code
+    CHECK(rc3 == 1);
 
-    // Read JSON and verify the caution count climbed under stages=3.
-    // Match `"cautions"` followed by any whitespace and then `1` so
-    // a future change to the JSON serializer's spacing does not
-    // silently break this assertion.
     std::ifstream f3((out3 / "cdc_report.json").string());
     REQUIRE(f3.good());
     std::string body((std::istreambuf_iterator<char>(f3)),
                      std::istreambuf_iterator<char>());
-    auto key_pos = body.find("\"cautions\"");
-    REQUIRE(key_pos != std::string::npos);
-    auto colon = body.find(':', key_pos);
-    REQUIRE(colon != std::string::npos);
-    size_t i = colon + 1;
-    while (i < body.size() && std::isspace(static_cast<unsigned char>(body[i])))
-        ++i;
-    CHECK(i < body.size());
-    CHECK(body[i] == '1');
+    CHECK(body.find("\"violations\": 1") != std::string::npos);
+    CHECK(body.find("\"cautions\": 0") != std::string::npos);
+    CHECK(body.find("\"sync_type\": \"two_ff\"") != std::string::npos);
+    CHECK(body.find("--sync-stages 3") != std::string::npos);
+
+    // Values below 2 are a usage error, not a silently weaker requirement.
+    cdccli::CdcCliOptions opts1 = opts3;
+    opts1.syncStages = 1;
+    CHECK(cdccli::runCdcWithCompilation(session.compilation(), opts1) == 255);
 }
 
 TEST_CASE("CdcRunner: --ignore-gated suppresses Low-severity gated entries",
@@ -724,6 +716,71 @@ TEST_CASE("CdcRunner: enabled receiving FF does not get unconditional transfer S
     CHECK(json.find("\"category\": \"INFO\"") != std::string::npos);
     CHECK(json.find("\"sva_assertion_id\"") == std::string::npos);
     CHECK(sva.find("_2ff: assert property") == std::string::npos);
+}
+
+TEST_CASE("CdcRunner: stage-transfer SVA follows overrides and synchronous resets", "[cdc][runner][emit_sva][sync]") {
+    // A stage whose copy a later write overrides got `s == $past(prior)`,
+    // which fails on the overridden bit; a chain under a synchronous reset
+    // got no assertion. Each SVA must also elaborate against its design.
+    struct Case {
+        const char* top;
+        const char* syncType;
+        std::vector<std::string> present;
+        std::vector<std::string> absent;
+    };
+    const std::vector<Case> cases = {
+        // A 2-bit chain: an Ac_cdc04 CAUTION, reviewed without an assertion.
+        {"override_second",
+         "two_ff",
+         {"// Review two_ff pattern"},
+         {"override_second.s2 == $past", "_2ff: assert property", "\"sva_assertion_id\""}},
+        {"override_clear",
+         "three_ff",
+         {"!override_clear.clr |=> (override_clear.s2 == $past(override_clear.s1) && "
+          "override_clear.s3 == $past(override_clear.s2));",
+          "\"sva_assertion_id\": \"cdc_INFO_1_3ff\""},
+         {"// Checks stages"}},
+        {"async_and_sync_reset",
+         "three_ff",
+         {"disable iff (!async_and_sync_reset.rst_n)",
+          "async_and_sync_reset.srst_n |=> (async_and_sync_reset.s2 == $past(async_and_sync_reset.s1) && "
+          "async_and_sync_reset.s3 == $past(async_and_sync_reset.s2));",
+          "\"sva_assertion_id\": \"cdc_INFO_1_3ff\""},
+         {"// Checks stages"}},
+    };
+    for (const auto& c : cases) {
+        INFO(c.top);
+        connect::CompilationSession session;
+        std::vector<std::string> args = {"test", "--top", c.top, cdcFixture("sync_chain_overrides.sv")};
+        REQUIRE(session.compile(args));
+        const auto out = fs::temp_directory_path() /
+                         ("svlens_sync_overrides_" + std::string(c.top) + "_" + std::to_string(::getpid()));
+        fs::remove_all(out);
+        cdccli::CdcCliOptions opts;
+        opts.topModule = c.top;
+        opts.outputDir = out.string();
+        opts.format = "json";
+        opts.svaOutputFile = (out / "cdc_assertions.sva").string();
+        cdccli::runCdcWithCompilation(session.compilation(), opts);
+
+        std::ifstream jsonFile(out / "cdc_report.json");
+        REQUIRE(jsonFile.good());
+        std::ifstream svaFile(opts.svaOutputFile);
+        REQUIRE(svaFile.good());
+        const std::string text =
+            std::string((std::istreambuf_iterator<char>(jsonFile)), std::istreambuf_iterator<char>()) +
+            std::string((std::istreambuf_iterator<char>(svaFile)), std::istreambuf_iterator<char>());
+        CHECK(text.find(std::string("\"sync_type\": \"") + c.syncType + "\"") != std::string::npos);
+        for (const auto& wanted : c.present)
+            CHECK(text.find(wanted) != std::string::npos);
+        for (const auto& unwanted : c.absent)
+            CHECK(text.find(unwanted) == std::string::npos);
+        std::string error;
+        const bool elaborated = cdcSvaElaborates("sync_chain_overrides.sv", c.top, opts.svaOutputFile, error);
+        INFO(error);
+        CHECK(elaborated);
+        fs::remove_all(out);
+    }
 }
 
 TEST_CASE("CdcRunner: FIFO Gray assertion ID links SVA and JSON", "[cdc][runner][emit_sva][fifo]") {
