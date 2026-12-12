@@ -510,7 +510,7 @@ struct CapturePass {
     bool operator==(const CapturePass&) const = default;
 };
 
-static void writeBits(PassBits& state, const BitIntervals& written, BitIntervals PassBits::*kind) {
+static void writeBits(PassBits& state, const BitIntervals& written, BitIntervals PassBits::* kind) {
     for (auto member : {&PassBits::copied, &PassBits::constant, &PassBits::computed, &PassBits::uncertain})
         state.*member = subtractBits(state.*member, written);
     state.*kind = uniteBits(std::move(state.*kind), written);
@@ -880,7 +880,7 @@ private:
                 return;
             }
             // A copy of the flop's own bits holds them: an enable, not a copy.
-            BitIntervals PassBits::*kind = &PassBits::computed;
+            BitIntervals PassBits::* kind = &PassBits::computed;
             const bool readsItself = std::find(rhs_signals.begin(), rhs_signals.end(), var_) != rhs_signals.end();
             if (!assignment.isCompound() && !readsItself) {
                 if (rhs && copiesUnchanged(target, *rhs, &eval_))

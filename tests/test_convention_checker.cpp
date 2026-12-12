@@ -426,7 +426,7 @@ TEST_CASE("ConventionChecker: every lowRISC style rule runs only when its YAML k
     struct Rule {
         K kind;
         const char* name;
-        bool ConventionRules::*enable;
+        bool ConventionRules::* enable;
     };
     const Rule rules[] = {
         {K::LegacyAlwaysBlock, "legacy", &ConventionRules::prohibitLegacyAlways},

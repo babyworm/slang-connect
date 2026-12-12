@@ -274,19 +274,28 @@ static const char* severityToString(Severity sev) {
 
 static const char* syncTypeToString(SyncType st) {
     switch (st) {
-        case SyncType::None:      return "none";
-        case SyncType::TwoFF:     return "two_ff";
-        case SyncType::ThreeFF:   return "three_ff";
-        case SyncType::GrayCode:  return "gray_code";
-        case SyncType::Handshake: return "handshake";
-        case SyncType::AsyncFIFO: return "async_fifo";
-        case SyncType::MuxSync:   return "mux_sync";
-        case SyncType::PulseSync: return "pulse_sync";
-        case SyncType::JohnsonCounter: return "johnson_counter";
-        case SyncType::SyncCell:
-            return "sync_cell";
-        case SyncType::NFF:
-            return "n_ff";
+    case SyncType::None:
+        return "none";
+    case SyncType::TwoFF:
+        return "two_ff";
+    case SyncType::ThreeFF:
+        return "three_ff";
+    case SyncType::GrayCode:
+        return "gray_code";
+    case SyncType::Handshake:
+        return "handshake";
+    case SyncType::AsyncFIFO:
+        return "async_fifo";
+    case SyncType::MuxSync:
+        return "mux_sync";
+    case SyncType::PulseSync:
+        return "pulse_sync";
+    case SyncType::JohnsonCounter:
+        return "johnson_counter";
+    case SyncType::SyncCell:
+        return "sync_cell";
+    case SyncType::NFF:
+        return "n_ff";
     }
     return "unknown";
 }
