@@ -30,6 +30,13 @@ public:
     /// have no counted chain and are not checked.
     void setRequiredStages(int n) { required_stages_ = n; }
 
+    /// Check actual synchronizer fan-in and bit paths instead of domain pairs.
+    void setExtendedChecks(bool enabled) { extended_checks_ = enabled; }
+
+    /// Same-domain paths can also meet at an unregistered output. The
+    /// caller keeps these routes alive through analyze().
+    void setOutputRoutes(const std::vector<OutputRoute>& routes) { output_routes_ = &routes; }
+
     /// Hierarchical paths of instances of registered synchronizer cells
     /// (--sync-cell, cdc-config sync_cells, built-in defaults). A crossing
     /// whose destination FF lies inside one of them, and that no structural
@@ -77,6 +84,10 @@ private:
     /// Post-processing: flag reconvergence when multiple signals from the
     /// same source domain cross to the same dest domain independently
     void detectReconvergence();
+
+    /// Report the first observed same-bit join of independent sync chains.
+    void detectBitReconvergence();
+    void detectLegacyBusCrossings();
 
     /// Post-processing: flag combinational logic before first sync FF
     void detectCombBeforeSync();
@@ -147,6 +158,8 @@ private:
     int violation_counter_ = 0;
     std::vector<std::string> detector_ids_; // crossing ids as analyze() received them, by index
     int required_stages_ = 2;
+    bool extended_checks_ = false;
+    const std::vector<OutputRoute>* output_routes_ = nullptr;
     std::vector<std::string> sync_cell_instances_;
 
     /// Precomputed indexes built at the start of analyze()

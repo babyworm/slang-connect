@@ -1,3 +1,4 @@
+#include "clock_rules.h"
 #include "instance_members.h"
 #include "sv-cdccheck/clock_tree.h"
 #include "sv-cdccheck/ast_utils.h"
@@ -433,6 +434,7 @@ void ClockTreeAnalyzer::analyze() {
 void ClockTreeAnalyzer::importSdcClocks() {
     for (auto& clk : sdc_->clocks) {
         auto src = std::make_unique<ClockSource>();
+        src->declaration = ClockSource::Declaration::Sdc;
         src->id = "sdc_" + clk.name;
         src->name = clk.name;
         src->type = ClockSource::Type::Primary;
@@ -445,6 +447,7 @@ void ClockTreeAnalyzer::importSdcClocks() {
     std::vector<std::pair<ClockSource*, std::string>> generated;
     for (auto& gen : sdc_->generated_clocks) {
         auto src = std::make_unique<ClockSource>();
+        src->declaration = ClockSource::Declaration::Sdc;
         src->id = "sdc_gen_" + gen.name;
         src->name = gen.name;
         src->type = ClockSource::Type::Generated;
@@ -677,7 +680,16 @@ static std::optional<SelectedElementPath> selectedIntegralElementPath(const slan
     return SelectedElementPath{std::move(base), std::move(bit)};
 }
 
-static std::string oneBitInversionSource(const slang::ast::Expression& expr, const std::string& scope_path) {
+namespace clock_detail {
+std::string clockPath(const slang::ast::Expression& expr, const std::string& path) {
+    auto direct = directAliasPathFromExpr(expr, path);
+    if (direct.empty()) {
+        if (const auto selected = selectedIntegralElementPath(expr, path))
+            return selected->bit;
+    }
+    return direct;
+}
+std::string oneBitInversionSource(const slang::ast::Expression& expr, const std::string& scope_path) {
     using EK = slang::ast::ExpressionKind;
     const slang::ast::Expression* inverted = &expr;
     while (inverted->kind == EK::Conversion) {
@@ -724,8 +736,7 @@ static bool isCompileTimeValue(const slang::ast::Expression& expr) {
            symbol.kind == slang::ast::SymbolKind::EnumValue;
 }
 
-static std::vector<std::string> expressionDependencies(const slang::ast::Expression& expr,
-                                                       const std::string& scope_path) {
+std::vector<std::string> expressionDependencies(const slang::ast::Expression& expr, const std::string& scope_path) {
     std::vector<std::string> dependencies;
     auto add = [&](std::string path) {
         if (!path.empty())
@@ -775,7 +786,7 @@ static std::vector<std::string> expressionDependencies(const slang::ast::Express
     return dependencies;
 }
 
-static const slang::ast::AssignmentExpression* soleUnconditionalAssignment(const slang::ast::Statement& stmt) {
+const slang::ast::AssignmentExpression* soleUnconditionalAssignment(const slang::ast::Statement& stmt) {
     using SK = slang::ast::StatementKind;
     if (stmt.kind == SK::ExpressionStatement) {
         const auto& expr = stmt.as<slang::ast::ExpressionStatement>().expr;
@@ -790,6 +801,9 @@ static const slang::ast::AssignmentExpression* soleUnconditionalAssignment(const
     }
     return nullptr;
 }
+
+} // namespace clock_detail
+using namespace clock_detail;
 
 // Keep this proof separate from root provenance. A divider, mux, or
 // unrecognized gate must never be traversed just because its root is known.
@@ -888,14 +902,6 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
     // Plain always blocks can sample a gated RAM clock, but a simulation
     // helper must not cause its parent port to become a clock source.
     std::unordered_set<std::string> plainEvents;
-    auto clockPath = [](const slang::ast::Expression& expr, const std::string& path) {
-        auto direct = directAliasPathFromExpr(expr, path);
-        if (direct.empty()) {
-            if (const auto selected = selectedIntegralElementPath(expr, path))
-                return selected->bit;
-        }
-        return direct;
-    };
     // A net declaration assignment and a continuous assignment are the
     // same connection. Keep clock bits distinct when a concatenation
     // constructs a packed clock bus or a bundle of one-bit fields.

@@ -5,6 +5,7 @@
 #include <unordered_map>
 #include <optional>
 #include <memory>
+#include <map>
 #include <cstdint>
 #include <slang/text/SourceLocation.h>
 
@@ -43,6 +44,8 @@ struct ClockSource {
     // mux primitive. Populated by ClockTreeAnalyzer::detectUnsafeCombClocks
     // and consumed by the Ac_cdc05 emitter in CdcRunnerUtils.
     bool is_unsafe_comb_clock = false;
+    enum class Declaration { Inferred, Sdc, Yaml };
+    Declaration declaration = Declaration::Inferred;
 };
 
 // ─── Clock Net: a hierarchical net carrying a clock ───
@@ -278,6 +281,25 @@ enum class SyncType {
     return val != 0 && (val & (val - 1)) == 0;
 }
 
+// Packed offsets from the LSB, with exclusive upper bounds. Positional
+// slices pair corresponding bits. Other routes describe a dependency
+// of the destination range on the source range.
+struct BitRoute {
+    int src_lo, src_hi, dst_lo, dst_hi;
+    bool control;
+    bool positional;
+    bool operator==(const BitRoute&) const = default;
+};
+
+// A final combinational fan-in of a top-level output, without a
+// fictitious sampling clock or capture register.
+struct OutputRoute {
+    const FFNode* source;
+    std::string port;
+    BitRoute bits;
+    std::string operation;
+};
+
 /// Edge between two FFs in the connectivity graph
 struct FFEdge {
     const FFNode* source = nullptr;
@@ -286,6 +308,10 @@ struct FFEdge {
     SyncType sync_type = SyncType::None;
     bool has_comb_logic = false; // combinational logic between source and dest FF
     bool control_only = false;   // address or condition, never a stage transfer
+    std::vector<BitRoute> bit_routes;
+    bool mux_select = false;
+    bool reconvergent = false;
+    std::string operation;
 };
 
 /// Crossing severity
@@ -412,6 +438,18 @@ struct ClockDatabase {
     bool isSdcDeclaredRelationship(const ClockDomain* a, const ClockDomain* b) const;
 };
 
+struct PortSummary {
+    std::string port;
+    bool input;
+    std::vector<std::string> domains;
+};
+
+struct StructuralSummary {
+    std::vector<PortSummary> ports;
+    // Effective reset roots and polarities, before applying waivers.
+    std::map<std::pair<std::string, std::string>, size_t> rdc_edges;
+};
+
 /// Overall analysis result
 struct AnalysisResult {
     ClockDatabase clock_db;
@@ -420,6 +458,8 @@ struct AnalysisResult {
     std::vector<CrossingReport> crossings;
     std::vector<WaiverRecord> unused_waivers; // file waivers that matched no crossing
     const slang::SourceManager* sourceManager = nullptr;
+    // Populated only by extended CDC runs, including designs with no ports.
+    std::optional<StructuralSummary> structural;
 
     [[nodiscard]] int violation_count() const;
     [[nodiscard]] int caution_count() const;

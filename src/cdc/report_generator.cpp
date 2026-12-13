@@ -633,6 +633,83 @@ bool ReportGenerator::generateJSON(const std::filesystem::path& output_path) con
     return finishWrite(out);
 }
 
+// These are physical edges before filtering and waivers. Include pairs
+// within the same clock domain so the reset matrix is useful on its own.
+static void writeStructuralSummary(std::ostream& out, const AnalysisResult& result) {
+    using Pair = std::pair<std::string, std::string>;
+    std::map<Pair, size_t> clocks, resets;
+    std::map<std::tuple<std::string, std::string, bool>, size_t> pins;
+    std::unordered_map<const ClockSource*, size_t> users;
+    auto clock = [](const FFNode& ff) { return ff.domain ? ff.domain->canonical_name : std::string(); };
+    auto reset = [](const FFNode& ff) { return ff.reset ? ff.reset->hier_path : std::string(); };
+    for (const auto& node : result.ff_nodes) {
+        if (!node)
+            continue;
+        if (node->domain)
+            ++users[node->domain->source];
+        if (node->reset)
+            ++pins[{reset(*node), clock(*node), node->reset->is_async}];
+    }
+    for (const auto& e : result.edges) {
+        if (!e.source || !e.dest)
+            continue;
+        ++clocks[{clock(*e.source), clock(*e.dest)}];
+        ++resets[{reset(*e.source), reset(*e.dest)}];
+    }
+    auto quote = [](const std::string& text) { return "\"" + ReportGenerator::jsonEscape(text) + "\""; };
+    out << "  \"structural\": {\n    \"flops\": " << result.ff_nodes.size() << ",\n    \"clocks\": [";
+    bool comma = false;
+    for (const auto& c : result.clock_db.sources) {
+        if (c->type == ClockSource::Type::AutoDetected && !users.contains(c.get()))
+            continue;
+        const auto origin = c->declaration == ClockSource::Declaration::Sdc    ? "sdc"
+                            : c->declaration == ClockSource::Declaration::Yaml ? "yaml"
+                            : c->type == ClockSource::Type::AutoDetected       ? "inferred"
+                                                                               : "derived";
+        out << (comma ? "," : "") << "\n      {\"source\": " << quote(c->name) << ", \"origin\": " << quote(origin)
+            << ", \"signal\": " << quote(c->origin_signal)
+            << ", \"master\": " << quote(c->master ? c->master->name : "") << ", \"flops\": " << users[c.get()]
+            << ", \"period_ns\": ";
+        if (c->period_ns)
+            out << *c->period_ns;
+        else
+            out << "null";
+        out << "}";
+        comma = true;
+    }
+    auto matrix = [&](const char* key, const auto& pairs) {
+        out << "\n    ],\n    " << quote(key) << ": [";
+        bool first = true;
+        for (const auto& [pair, count] : pairs) {
+            out << (first ? "" : ",") << "\n      {\"from\": " << quote(pair.first)
+                << ", \"to\": " << quote(pair.second) << ", \"edges\": " << count << "}";
+            first = false;
+        }
+    };
+    matrix("clock_matrix", clocks);
+    matrix("reset_matrix", resets);
+    matrix("rdc_matrix", result.structural->rdc_edges);
+    out << "\n    ],\n    \"reset_clocks\": [";
+    comma = false;
+    for (const auto& [key, count] : pins) {
+        const auto& [pin, domain, async] = key;
+        out << (comma ? "," : "") << "\n      {\"reset\": " << quote(pin) << ", \"clock\": " << quote(domain)
+            << ", \"async\": " << (async ? "true" : "false") << ", \"flops\": " << count << "}";
+        comma = true;
+    }
+    out << "\n    ],\n    \"ports\": [";
+    comma = false;
+    for (const auto& port : result.structural->ports) {
+        out << (comma ? "," : "") << "\n      {\"port\": " << quote(port.port)
+            << ", \"direction\": " << quote(port.input ? "input" : "output") << ", \"domains\": [";
+        for (size_t i = 0; i < port.domains.size(); ++i)
+            out << (i ? ", " : "") << quote(port.domains[i]);
+        out << "]}";
+        comma = true;
+    }
+    out << "\n    ]\n  },\n";
+}
+
 void ReportGenerator::writeJSON(std::ostream& out) const {
     std::unordered_set<const ClockSource*> knownRoots;
     for (const auto& [path, root] : result_.clock_db.root_by_path)
@@ -670,6 +747,8 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
     out << "    \"waived\": " << result_.waived_count() << "\n";
     out << "  },\n";
 
+    if (result_.structural)
+        writeStructuralSummary(out, result_);
     out << "  \"domains\": [\n";
     for (size_t i = 0; i < result_.clock_db.domains.size(); i++) {
         auto& d = result_.clock_db.domains[i];
