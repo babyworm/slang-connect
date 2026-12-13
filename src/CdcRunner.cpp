@@ -80,6 +80,7 @@ void cdccli::printCdcUsage() {
         "                          (e.g. Ac_cdc02) if it has one. Sync cells and mux-sync data\n"
         "                          paths are not counted\n"
         "  --strict                Treat CAUTION as VIOLATION in exit code\n"
+        "  --extended-checks       Check reset domains, gate controls, bit-level joins and port boundaries.\n"
         "  --ignore-gated          Leave low-severity gated-clock crossings out of the report\n"
         "  --auto-clocks           No-op flag (auto-detection is always on); kept\n"
         "                          for backward compatibility with older invocations\n"
@@ -219,6 +220,8 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
 
         if (arg == "--strict")
             flag(opts.strict, true);
+        else if (arg == "--extended-checks")
+            flag(opts.extendedChecks, true);
         else if (arg == "--ignore-gated")
             flag(opts.ignoreGated, true);
         else if (arg == "--auto-clocks")

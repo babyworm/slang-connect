@@ -12,6 +12,7 @@
 #include "slang/ast/statements/MiscStatements.h"
 #include "slang/ast/statements/ConditionalStatements.h"
 #include "slang/ast/expressions/MiscExpressions.h"
+#include "slang/ast/expressions/LiteralExpressions.h"
 #include "slang/ast/expressions/AssignmentExpressions.h"
 #include "slang/ast/expressions/OperatorExpressions.h"
 #include "slang/ast/expressions/SelectExpressions.h"
@@ -27,9 +28,13 @@
 #include <cassert>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <optional>
+#include <set>
+#include <tuple>
 #include <unordered_set>
 #include <utility>
 
@@ -1114,12 +1119,253 @@ InstanceFacts collectInstanceFacts(const slang::ast::InstanceSymbol& inst) {
     return facts;
 }
 
-// The flops feeding a signal, and whether logic lies between any of them
-// and the signal.
+// In extended mode, retain both ends of a route. The output offsets here
+// are relative to the signal currently being resolved, never to its caller.
+struct Origin {
+    FFNode* ff = nullptr;
+    const slang::ast::ValueSymbol* port = nullptr;
+    BitRange source;
+    BitRange output;
+    bool positional = true;
+    bool control = false;
+    bool repeated = false;
+    std::string_view operation;
+    bool inactive = false;
+};
+
+struct Projection {
+    BitRange output;
+    bool positional = false;
+    bool control = false;
+    std::string_view operation;
+    bool inactive = false;
+};
+
+// Keep the regular graph intact while resolving bit routes. Removing a
+// read during traversal changes memoization on cycles. Instead, record
+// which paths a constant blocked and prune only proven dead edges at the end.
+const slang::ast::Expression* maskedOperand(const slang::ast::BinaryExpression& op) {
+    using namespace slang::ast;
+    if (op.op != BinaryOperator::BinaryAnd && op.op != BinaryOperator::BinaryOr)
+        return nullptr;
+    for (const auto* arg : {&op.left(), &op.right()}) {
+        const auto* fixed = arg->getConstant();
+        const auto* literal = arg->as_if<IntegerLiteral>();
+        if (!literal && (!fixed || !fixed->isInteger()))
+            continue;
+        const auto bits = literal ? literal->getValue() : fixed->integer();
+        if (!bits.hasUnknown() && bits.getBitWidth() == widthOf(op) &&
+            bits.countOnes() == (op.op == BinaryOperator::BinaryAnd ? 0u : bits.getBitWidth()))
+            return arg == &op.left() ? &op.right() : &op.left();
+    }
+    return nullptr;
+}
+
+// Carry a destination slice through each expression to the reads that
+// contribute to it. Arithmetic and reductions may mix all operand bits.
+using ReadSink = std::function<void(SignalBits, Projection)>;
+void routeReads(const slang::ast::Expression& expr, BitRange want, Projection via, const ReadSink& push) {
+    using namespace slang::ast;
+    using EK = ExpressionKind;
+    const auto selected = intersect(want, {0, widthOf(expr)});
+    if (selected.empty())
+        return;
+    if (via.positional)
+        via.output = shifted(selected, via.output.lo - want.lo);
+    want = selected;
+    auto blocked = [&](const Expression& inactive) {
+        std::vector<SignalBits> reads;
+        collectReads(inactive, reads);
+        for (auto& read : reads)
+            push(std::move(read), {via.output, false, false, {}, true});
+    };
+    if (auto signal = signalBits(expr)) {
+        if (signal->exact)
+            signal->bits = intersect(shifted(want, signal->bits.lo), signal->bits);
+        if (!signal->exact || signal->stride) {
+            std::vector<SignalBits> indices;
+            collectIndexReads(expr, indices);
+            for (auto& index : indices)
+                push(std::move(index), {via.output, false, true, "index"});
+            via.positional &= signal->exact;
+            signal->mergeWholeRows();
+            for (int64_t row = 1; row < signal->count; ++row) {
+                auto copy = *signal;
+                copy.bits = shifted(copy.bits, row * signal->stride);
+                push(std::move(copy), via);
+            }
+        }
+        push(std::move(*signal), via);
+        return;
+    }
+    switch (expr.kind) {
+    case EK::ConditionalOp: {
+        const auto& mux = expr.as<ConditionalExpression>();
+        if (const auto* chosen = mux.knownSide()) {
+            blocked(chosen == &mux.left() ? mux.right() : mux.left());
+            routeReads(*chosen, want, via, push);
+            return;
+        }
+        for (const auto& c : mux.conditions)
+            routeReads(*c.expr, {}, {via.output, false, true, "?:"}, push);
+        via.operation = "?:";
+        routeReads(mux.left(), want, via, push);
+        routeReads(mux.right(), want, via, push);
+        return;
+    }
+    case EK::BinaryOp: {
+        const auto& op = expr.as<BinaryExpression>();
+        if (const auto* masked = maskedOperand(op)) {
+            blocked(*masked);
+            return;
+        }
+        if (via.operation.empty())
+            via.operation = OpInfo::getText(op.op);
+        if (!OpInfo::isBitwise(op.op)) {
+            via.positional = false;
+            want = {};
+        }
+        routeReads(op.left(), want, via, push);
+        routeReads(op.right(), want, via, push);
+        return;
+    }
+    case EK::UnaryOp: {
+        const auto& op = expr.as<UnaryExpression>();
+        if (via.operation.empty()) {
+            switch (op.op) {
+            case UnaryOperator::BitwiseAnd:
+                via.operation = "&";
+                break;
+            case UnaryOperator::BitwiseOr:
+                via.operation = "|";
+                break;
+            case UnaryOperator::BitwiseXor:
+                via.operation = "^";
+                break;
+            case UnaryOperator::BitwiseNand:
+                via.operation = "~&";
+                break;
+            case UnaryOperator::BitwiseNor:
+                via.operation = "~|";
+                break;
+            case UnaryOperator::BitwiseXnor:
+                via.operation = "~^";
+                break;
+            case UnaryOperator::LogicalNot:
+                via.operation = "!";
+                break;
+            default:
+                break;
+            }
+        }
+        if (op.op != UnaryOperator::BitwiseNot) {
+            via.positional = false;
+            want = {};
+        }
+        routeReads(op.operand(), want, via, push);
+        return;
+    }
+    case EK::SimpleAssignmentPattern:
+    case EK::StructuredAssignmentPattern:
+    case EK::ReplicatedAssignmentPattern:
+    case EK::Concatenation: {
+        const auto operands = positionalOperands(expr);
+        if (std::any_of(operands.begin(), operands.end(),
+                        [](const auto* op) { return !op || widthOf(*op) == kAllBits; }))
+            break;
+        int64_t offset = widthOf(expr);
+        if (offset == kAllBits)
+            break;
+        for (const auto* op : operands) {
+            offset -= widthOf(*op);
+            routeReads(*op, shifted(want, -offset), via, push);
+        }
+        return;
+    }
+    case EK::Conversion: {
+        const auto& value = expr.as<ConversionExpression>().operand();
+        routeReads(value, want, via, push);
+        auto width = widthOf(value);
+        if (want.hi > width && width && value.type->isSigned()) {
+            if (via.positional)
+                via.output.lo += std::max<int64_t>(0, width - want.lo);
+            via.positional = false;
+            routeReads(value, {width - 1, width}, via, push);
+        }
+        return;
+    }
+    case EK::Replication: {
+        const auto& value = expr.as<ReplicationExpression>().concat();
+        const auto width = widthOf(value);
+        if (width > 0 && width != kAllBits && want.hi / width - want.lo / width <= kMaxIndexedRows) {
+            for (auto offset = want.lo / width * width; offset < want.hi; offset += width)
+                routeReads(value, shifted(want, -offset), via, push);
+            return;
+        }
+        break;
+    }
+    default:
+        break;
+    }
+    std::vector<SignalBits> reads;
+    collectReads(expr, reads);
+    via.positional = false;
+    for (auto& read : reads)
+        push(std::move(read), via);
+}
+
 struct Feed {
+    bool incomplete = false;
+    std::vector<Origin> origins;
     std::vector<FFNode*> flops;
     bool logic = false;
 };
+
+// Merge duplicate dependencies once per net. A linear search per path
+// makes every large mux tree quadratic, even through transparent aliases.
+void coalesce(Feed& feed) {
+    auto& paths = feed.origins;
+    if (paths.size() < 2)
+        return;
+    auto key = [](const Origin& o) {
+        return std::tuple{o.ff,        o.port,    o.source.lo,  o.source.hi, o.output.lo,
+                          o.output.hi, o.control, o.positional, o.inactive};
+    };
+    std::sort(paths.begin(), paths.end(), [&](const auto& l, const auto& r) { return key(l) < key(r); });
+    size_t count = 0;
+    for (const auto& origin : paths) {
+        if (count && key(paths[count - 1]) == key(origin))
+            paths[count - 1].repeated = true;
+        else
+            paths[count++] = origin;
+    }
+    paths.resize(count);
+}
+
+void project(Feed& into, const Feed& from, BitRange input, const Projection& via) {
+    into.incomplete |= from.incomplete;
+    // A pathological expression can produce a Cartesian product of slices.
+    // Bound only supplemental bit evidence, never the regular FF graph.
+    constexpr size_t maxOrigins = 4096;
+    if (into.origins.size() + from.origins.size() > maxOrigins) {
+        into.incomplete = true;
+        return;
+    }
+    for (auto origin : from.origins) {
+        const auto overlap = intersect(origin.output, input);
+        if (overlap.empty())
+            continue;
+        if (origin.positional)
+            origin.source = shifted(overlap, origin.source.lo - origin.output.lo);
+        origin.output = via.positional ? shifted(overlap, via.output.lo - input.lo) : via.output;
+        origin.positional &= via.positional;
+        origin.control |= via.control;
+        origin.inactive |= via.inactive;
+        if (!via.operation.empty())
+            origin.operation = via.operation;
+        into.origins.push_back(origin);
+    }
+}
 
 // Adds what feeds a signal reached on the way, `through_logic` when logic
 // lies between the two.
@@ -1132,6 +1378,17 @@ void addFeed(Feed& into, const Feed& from, bool through_logic) {
     into.logic |= through_logic || from.logic;
 }
 
+struct PortUse {
+    BitRange bits;
+    FFNode* ff;
+};
+struct Boundary {
+    std::string path;
+    bool input = false;
+    int64_t width = 1;
+    std::vector<PortUse> uses;
+};
+
 // A resolution, kept for the rest of the run once final.
 struct WalkEntry {
     Feed feed;
@@ -1140,6 +1397,15 @@ struct WalkEntry {
 };
 using WalkMemo = std::unordered_map<std::string, WalkEntry>;
 
+struct ExtendedWalk {
+    std::vector<PortSummary>& summary;
+    std::set<std::string> incomplete;
+    std::unordered_set<size_t> masked;
+    WalkMemo memo;
+    std::unordered_map<const slang::ast::ValueSymbol*, Boundary> ports;
+};
+
+thread_local ExtendedWalk* g_extended = nullptr;
 thread_local const InstanceFrame* g_instance_frame = nullptr;
 thread_local InstanceFactsCache* g_instance_facts = nullptr;
 thread_local WalkMemo* g_walk_memo = nullptr;
@@ -1172,6 +1438,8 @@ public:
         return feed;
     }
 
+    Feed trace(const InstanceFrame& frame, const SignalBits& signal) { return resolve(frame, signal); }
+
 private:
     static constexpr size_t kMaxExpansions = 100000;
     static constexpr size_t kNoLoop = std::numeric_limits<size_t>::max();
@@ -1182,6 +1450,7 @@ private:
         const InstanceFrame* frame;
         SignalBits signal;
         bool logic = false;
+        Projection via;
     };
 
     // A signal being resolved: what it found so far and what is left.
@@ -1250,7 +1519,12 @@ private:
             Feed& into = stack.empty() ? result : stack.back().feed;
             size_t& into_low = stack.empty() ? result_low : stack.back().low;
             const bool logic = !stack.empty() && stack.back().pending[stack.back().next - 1].logic;
-            if (const auto entry = memo_.find(done.key); done.low >= depth) {
+            if (tracing()) {
+                done.feed.incomplete |= done.low < depth;
+                if (done.pending.size() > 1)
+                    coalesce(done.feed);
+            }
+            if (const auto entry = memo_.find(done.key); tracing() || done.low >= depth) {
                 entry->second.feed = done.feed;
                 entry->second.done = true;
             } else {
@@ -1258,6 +1532,14 @@ private:
                 // anew when reached again.
                 memo_.erase(entry);
                 into_low = std::min(into_low, done.low);
+            }
+            if (tracing()) {
+                if (stack.empty())
+                    into = std::move(done.feed);
+                else {
+                    const auto& step = stack.back().pending[stack.back().next - 1];
+                    project(into, done.feed, step.signal.bits, step.via);
+                }
             }
             addFeed(into, done.feed, logic);
         }
@@ -1270,14 +1552,24 @@ private:
     void visit(const Pending& pending, Feed& into, size_t& into_low, std::deque<Task>& stack) {
         auto key = keyOf(*pending.frame, pending.signal);
         if (const auto found = memo_.find(key); found != memo_.end()) {
-            if (found->second.done)
+            if (found->second.done) {
+                if (tracing()) {
+                    if (stack.empty())
+                        into = found->second.feed;
+                    else
+                        project(into, found->second.feed, pending.signal.bits, pending.via);
+                }
                 addFeed(into, found->second.feed, pending.logic);
-            else
+            } else {
+                into.incomplete = true;
                 into_low = std::min(into_low, found->second.depth);
+            }
             return;
         }
-        if (expansions_ >= kMaxExpansions)
+        if (expansions_ >= kMaxExpansions) {
+            into.incomplete = true;
             return;
+        }
         ++expansions_;
         memo_[key].depth = stack.size();
         Task task;
@@ -1286,11 +1578,20 @@ private:
         stack.push_back(std::move(task));
     }
 
+    bool tracing() const { return g_extended && &memo_ == &g_extended->memo; }
+
+    void addFlop(Feed& feed, FFNode* ff, BitRange bits, int64_t base = 0) {
+        if (tracing())
+            feed.origins.push_back({ff, nullptr, shifted(bits, -base), bits});
+        else if (std::find(feed.flops.begin(), feed.flops.end(), ff) == feed.flops.end())
+            feed.flops.push_back(ff);
+    }
+
     // The flop `signal` is, or the signals feeding it.
     void expand(const InstanceFrame& frame, const SignalBits& signal, Task& task) {
         if (!signal.symbol) {
             if (auto it = output_map_.find(signal.path); it != output_map_.end())
-                task.feed.flops.push_back(it->second);
+                addFlop(task.feed, it->second, signal.bits);
             return;
         }
         const auto& symbol = *signal.symbol;
@@ -1304,12 +1605,20 @@ private:
             return;
         if (auto it = output_map_.find(frame.path + declared->second + "." + std::string(symbol.name));
             it != output_map_.end()) {
-            task.feed.flops.push_back(it->second);
+            addFlop(task.feed, it->second, signal.bits);
             return;
         }
         const auto bits = intersect(signal.bits, {0, widthOf(&symbol.getType())});
         if (bits.empty())
             return;
+
+        if (tracing() && !frame.parent) {
+            const auto port = g_extended->ports.find(&symbol);
+            if (port != g_extended->ports.end() && port->second.input) {
+                task.feed.origins.push_back({nullptr, &symbol, bits, bits});
+                return;
+            }
+        }
 
         // A driven net takes the drivers of the bits read: child outputs,
         // assigns and combinational writes.
@@ -1323,7 +1632,7 @@ private:
                     if (const auto it = output_map_.find(frame.path + driver->flop_path);
                         it != output_map_.end() &&
                         std::find(task.feed.flops.begin(), task.feed.flops.end(), it->second) == task.feed.flops.end())
-                        task.feed.flops.push_back(it->second);
+                        addFlop(task.feed, it->second, intersect(bits, driver->target), driver->target.lo);
                     continue;
                 }
                 // Another driver of some of the same bits makes a multiplexer.
@@ -1336,7 +1645,26 @@ private:
                                              driver->width == kAllBits ? kAllBits : driver->offset + driver->width};
                 if (driver->child) {
                     const auto& child = frames_.emplace_back(*driver->child, frame.path + driver->child_path, &frame);
-                    task.pending.push_back(Pending{&child, SignalBits{driver->port, {}, value_bits}, logic});
+                    task.pending.push_back(Pending{&child,
+                                                   SignalBits{driver->port, {}, value_bits},
+                                                   logic,
+                                                   {intersect(bits, driver->target), driver->exact}});
+                    continue;
+                }
+                if (tracing()) {
+                    auto push = [&](SignalBits read, Projection via) {
+                        task.pending.push_back({&frame, std::move(read), logic, via});
+                    };
+                    const auto target = intersect(bits, driver->target);
+                    routeReads(*driver->value, value_bits, {target, driver->exact}, push);
+                    for (const auto* guard : driver->guards)
+                        routeReads(*guard, {}, {target, false, true, "if"}, push);
+                    if (driver->target_expr) {
+                        std::vector<SignalBits> indices;
+                        collectIndexReads(*driver->target_expr, indices);
+                        for (auto& index : indices)
+                            push(std::move(index), {target, false, true, "index"});
+                    }
                     continue;
                 }
                 std::vector<SignalBits> reads;
@@ -1355,6 +1683,12 @@ private:
         if (const auto input = facts.inputs.find(&symbol); input != facts.inputs.end() && frame.parent) {
             std::vector<SignalBits> reads;
             bool logic = false;
+            if (tracing()) {
+                routeReads(*input->second, bits, {bits, true}, [&](SignalBits read, Projection via) {
+                    task.pending.push_back({frame.parent, std::move(read), false, via});
+                });
+                return;
+            }
             feedingBits(*input->second, bits, reads, logic);
             for (auto& read : reads)
                 task.pending.push_back(Pending{frame.parent, std::move(read), logic});
@@ -1457,6 +1791,184 @@ static void resolveToFFs(
     resolveThroughHierarchy(sig_name, inst_path, ranges, output_map, result, has_comb);
 }
 
+namespace {
+
+void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordered_map<FFNode*, size_t>& incoming,
+                     std::vector<FFEdge>& edges, const std::unordered_map<std::string, FFNode*>& outputs,
+                     const LocalValues& locals) {
+    auto target = signalBits(*assign.target);
+    const auto width = std::max(dest->width, 1);
+    const auto slice = target && target->exact && target->bits.hi <= width ? target->bits : BitRange{0, width};
+    HierarchyWalk walk(outputs, g_extended->memo, *g_instance_facts);
+    Feed feed;
+    auto resolve = [&](const SignalBits& signal, Projection via) {
+        const auto from = walk.trace(*g_instance_frame, signal);
+        project(feed, from, signal.bits, via);
+    };
+    auto push = [&](const SignalBits& signal, Projection via) {
+        if (const auto local = locals.find(signal.symbol); local != locals.end()) {
+            via.positional = false;
+            for (const auto& read : local->second.reads)
+                resolve(read, via);
+        } else
+            resolve(signal, via);
+    };
+    if (assign.value)
+        routeReads(*assign.value, {}, {slice, target && target->exact && widthOf(*assign.value) == slice.hi - slice.lo},
+                   push);
+    else if (assign.assignment)
+        routeReads(assign.assignment->right(), {}, {slice, false}, push);
+    if (target && (!target->exact || target->stride)) {
+        std::vector<SignalBits> indices;
+        collectIndexReads(*assign.target, indices);
+        for (const auto& index : indices)
+            push(index, {slice, false, true, "index"});
+    }
+    for (const auto* guard : assign.guards) {
+        if (dest->reset && dest->reset->is_async) {
+            std::vector<SignalBits> reads;
+            collectReads(*guard, reads);
+            if (reads.size() == 1 && reads[0].symbol &&
+                reads[0].symbol->getHierarchicalPath() == dest->reset->declared_path)
+                continue;
+        }
+        routeReads(*guard, {}, {slice, false, true, "if"}, push);
+    }
+    if (feed.incomplete)
+        g_extended->incomplete.insert(dest->hier_path);
+    coalesce(feed);
+    for (const auto& origin : feed.origins) {
+        if (origin.inactive) {
+            if (const auto it = incoming.find(origin.ff); it != incoming.end())
+                g_extended->masked.insert(it->second);
+            continue;
+        }
+        if (origin.port) {
+            g_extended->ports.at(origin.port).uses.push_back({origin.source, dest});
+            continue;
+        }
+        const auto it = incoming.find(origin.ff);
+        if (it == incoming.end())
+            continue;
+        auto& edge = edges[it->second];
+        edge.mux_select |= origin.control && (origin.operation == "?:" || origin.operation == "if");
+        edge.reconvergent |= origin.repeated;
+        if (!origin.operation.empty())
+            edge.operation = origin.operation;
+        auto src = intersect(origin.source, {0, std::max(1, origin.ff->width)});
+        auto dst = intersect(origin.output, slice);
+        if (src.empty() || dst.empty())
+            continue;
+        BitRoute route{int(src.lo), int(src.hi),    int(dst.lo),
+                       int(dst.hi), origin.control, origin.positional && src.hi - src.lo == dst.hi - dst.lo};
+        if (std::find(edge.bit_routes.begin(), edge.bit_routes.end(), route) == edge.bit_routes.end())
+            edge.bit_routes.push_back(route);
+    }
+}
+
+void registerPorts(const slang::ast::InstanceSymbol& inst) {
+    using namespace slang::ast;
+    for (const auto* sym : inst.body.getPortList()) {
+        if (!sym || sym->kind != SymbolKind::Port)
+            continue;
+        const auto& port = sym->as<PortSymbol>();
+        if (!port.internalSymbol || !ValueSymbol::isKind(port.internalSymbol->kind) ||
+            (port.direction != ArgumentDirection::In && port.direction != ArgumentDirection::Out))
+            continue;
+        const auto& value = port.internalSymbol->as<ValueSymbol>();
+        g_extended->ports.emplace(&value, Boundary{std::string(inst.name) + "." + std::string(port.name),
+                                                   port.direction == ArgumentDirection::In, widthOf(&value.getType())});
+    }
+}
+
+void reportPorts(const slang::ast::InstanceSymbol& inst, const std::unordered_map<std::string, FFNode*>& outputs,
+                 std::vector<CrossingReport>& results, std::vector<OutputRoute>& routes) {
+    const InstanceFrame frame{inst, std::string(inst.name)};
+    HierarchyWalk walk(outputs, g_extended->memo, *g_instance_facts);
+    std::map<std::string, CrossingReport> findings;
+    for (auto& [symbol, port] : g_extended->ports) {
+        if (!port.input) {
+            const auto from = walk.trace(frame, {symbol, {}, {0, port.width}});
+            if (from.incomplete)
+                g_extended->incomplete.insert(port.path);
+            for (auto& origin : from.origins)
+                if (origin.ff && !origin.inactive) {
+                    port.uses.push_back({origin.output, origin.ff});
+                    const auto src = intersect(origin.source, {0, std::max(1, origin.ff->width)});
+                    if (src.empty() || origin.output.hi > std::numeric_limits<int>::max())
+                        continue;
+                    routes.push_back({origin.ff,
+                                      port.path,
+                                      {int(src.lo), int(src.hi), int(origin.output.lo), int(origin.output.hi),
+                                       origin.control, origin.positional},
+                                      std::string(origin.operation)});
+                }
+        }
+        std::set<std::string> names;
+        for (const auto& use : port.uses)
+            if (use.ff->domain)
+                names.insert(use.ff->domain->canonical_name);
+        g_extended->summary.push_back({port.path, port.input, {names.begin(), names.end()}});
+        std::set<int64_t> cuts;
+        for (auto& use : port.uses) {
+            cuts.insert(use.bits.lo);
+            cuts.insert(use.bits.hi);
+        }
+        for (auto lo = cuts.begin(); lo != cuts.end() && std::next(lo) != cuts.end(); ++lo) {
+            const auto hi = *std::next(lo);
+            std::map<std::string, FFNode*> endpoints;
+            std::set<ClockDomain*> domains;
+            for (auto& use : port.uses) {
+                if (!use.ff->domain || use.bits.lo > *lo || use.bits.hi < hi)
+                    continue;
+                domains.insert(use.ff->domain);
+                endpoints.emplace(use.ff->hier_path, use.ff);
+            }
+            if (domains.size() < 2)
+                continue;
+            std::string key = port.path;
+            if (port.width > 1 && port.width != kAllBits) {
+                // A packed struct or multidimensional array has no single
+                // index for a bit. Only simple vectors use declared indices.
+                const auto& type = symbol->getType();
+                auto index = [&](int64_t bit) {
+                    if (type.hasFixedRange()) {
+                        const auto range = type.getFixedRange();
+                        if (range.width() == port.width)
+                            bit = range.right + (range.isLittleEndian() ? bit : -bit);
+                    }
+                    return std::to_string(bit);
+                };
+                key += "[" + (hi > *lo + 1 ? index(hi - 1) + ":" : "") + index(*lo) + "]";
+            }
+            auto& r = findings[key];
+            r.rule = port.input ? "Port_input" : "Port_output";
+            r.id = "CAUTION-PORT-0";
+            r.category = ViolationCategory::Caution;
+            r.severity = Severity::Medium;
+            r.relationship = "port_boundary";
+            r.rationale = port.input ? "Input sampled by multiple clock domains. First captures: "
+                                     : "Output combines multiple clock domains. Last drivers: ";
+            for (const auto& [path, ff] : endpoints) {
+                if (!r.path.empty())
+                    r.rationale += ", ";
+                r.path.push_back(path);
+                r.rationale += path + " (" + ff->domain->canonical_name + ")";
+            }
+            auto* first = endpoints.begin()->second;
+            r.source_signal = port.input ? key : first->hier_path;
+            r.dest_signal = port.input ? first->hier_path : key;
+            r.source_domain = port.input ? nullptr : first->domain;
+            r.dest_domain = port.input ? first->domain : nullptr;
+            r.recommendation =
+                "[" + r.rule + "] Review the external timing contract and synchronization in every receiving domain.";
+        }
+    }
+    for (auto& [_, r] : findings)
+        results.push_back(std::move(r));
+}
+} // namespace
+
 // The module body and generate scopes use the same rules for indexed
 // destinations and for controls shared with the data being written.
 static void processBlockEdges(
@@ -1522,6 +2034,8 @@ static void processBlockEdges(
                 edges.push_back(std::move(edge));
             }
         }
+        if (g_extended && g_instance_frame)
+            traceAssignment(assign, dest, sources, edges, output_map, localValues);
     }
 }
 
@@ -1721,9 +2235,8 @@ static void processInstanceEdges(
                           port_map, cont_assigns);
 }
 
-void ConnectivityBuilder::findFFtoFFEdges(
-    const std::unordered_map<std::string, FFNode*>& output_map)
-{
+void ConnectivityBuilder::findFFtoFFEdges(const std::unordered_map<std::string, FFNode*>& output_map,
+                                          std::vector<CrossingReport>* boundaries, std::vector<OutputRoute>* outputs) {
     std::unordered_map<std::string, FFNode*> empty_wire_map;
 
     // Instance facts and resolutions for resolveThroughHierarchy, shared by
@@ -1743,7 +2256,47 @@ void ConnectivityBuilder::findFFtoFFEdges(
     for (const auto* inst : compilation_.getRoot().topInstances) {
         if (!inst)
             continue;
+        if (g_extended)
+            registerPorts(*inst);
         processInstanceEdges(*inst, std::string(inst->name), output_map, empty_wire_map, edges_);
+        if (g_extended) {
+            reportPorts(*inst, output_map, *boundaries, *outputs);
+            g_extended->ports.clear();
+        }
+    }
+}
+
+void ConnectivityBuilder::analyzeExtended(std::vector<CrossingReport>& boundaries, std::vector<OutputRoute>& outputs,
+                                          std::vector<PortSummary>& ports) {
+    ExtendedWalk context{ports};
+    g_extended = &context;
+    struct Restore {
+        ~Restore() { g_extended = nullptr; }
+    } restore;
+    findFFtoFFEdges(buildFFOutputMap(), &boundaries, &outputs);
+    // A live use on any assignment to the same FF wins. Keep unresolved
+    // edges when a loop or resource limit interrupted the bit walk.
+    for (const auto index : context.masked) {
+        auto& edge = edges_[index];
+        if (edge.bit_routes.empty() && !context.incomplete.contains(edge.dest->hier_path))
+            edge.source = nullptr;
+    }
+    std::erase_if(edges_, [](const FFEdge& edge) { return !edge.source; });
+    std::sort(ports.begin(), ports.end(), [](const auto& left, const auto& right) { return left.port < right.port; });
+    if (!context.incomplete.empty()) {
+        CrossingReport r;
+        r.rule = "Setup_trace";
+        r.id = "INFO-TRACE-0";
+        r.category = ViolationCategory::Info;
+        r.severity = Severity::Info;
+        r.relationship = "not_applicable";
+        r.source_signal = "bit routes";
+        r.dest_signal = "FF inputs and outputs";
+        r.path.assign(context.incomplete.begin(), context.incomplete.end());
+        r.rationale =
+            std::to_string(r.path.size()) + " FFs or outputs have incomplete bit evidence (loop or traversal limit).";
+        r.recommendation = "[Setup_trace] Check the affected logic in a smaller scope.";
+        boundaries.push_back(std::move(r));
     }
 }
 

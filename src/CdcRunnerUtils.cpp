@@ -1,4 +1,7 @@
 #include "CdcRunnerUtils.h"
+#include "cdc/clock_rules.h"
+#include "cdc/reset_rules.h"
+#include "cdc/setup_checks.h"
 #include "CommonCli.h"
 #include "InlineWaiver.h"
 
@@ -384,8 +387,8 @@ bool checkCdcOptionValues(const CdcCliOptions& opts) {
 }
 
 bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs) {
-    inputs.safeMuxCells = defaultSafeMuxCells();
-    inputs.safeSyncCells = defaultSafeSyncCells();
+    inputs.safeMuxCells.clear();
+    inputs.safeSyncCells.clear();
     for (const auto& name : opts.userGlitchFreeMuxCells)
         inputs.safeMuxCells.insert(name);
     for (const auto& name : opts.userSyncCells)
@@ -411,6 +414,13 @@ bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs) {
                       << "': the file is empty or holds only comments (an empty YAML document); only the "
                          "built-in and command-line cell lists apply\n";
     }
+
+    inputs.declaredCells = {inputs.safeMuxCells.begin(), inputs.safeMuxCells.end()};
+    inputs.declaredCells.insert(inputs.safeSyncCells.begin(), inputs.safeSyncCells.end());
+    const auto& muxCells = defaultSafeMuxCells();
+    const auto& syncCells = defaultSafeSyncCells();
+    inputs.safeMuxCells.insert(muxCells.begin(), muxCells.end());
+    inputs.safeSyncCells.insert(syncCells.begin(), syncCells.end());
 
     if (!opts.sdcFile.empty()) {
         auto sdc = sv_cdccheck::SdcParser::parse(opts.sdcFile);
@@ -489,6 +499,7 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         std::cout << "  Safe sync cells: " << inputs.safeSyncCells.size() << "\n";
     }
 
+    std::vector<sv_cdccheck::SdcDiagnostic> unresolvedTargets;
     std::vector<sv_cdccheck::SdcFalsePath> sdcFalsePaths;
     std::vector<sv_cdccheck::SdcMaxDelay> sdcMaxDelays;
     if (inputs.sdc) {
@@ -507,7 +518,8 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         sdcFalsePaths = sdc.false_paths;
         sdcMaxDelays = sdc.max_delays;
         clockAnalyzer.loadSdc(sdc);
-        for (const auto& warning : clockAnalyzer.checkSdcTargets())
+        unresolvedTargets = clockAnalyzer.checkSdcTargets();
+        for (const auto& warning : unresolvedTargets)
             std::cerr << "svlens cdc: warning: " << opts.sdcFile << ":" << warning.line << ": " << warning.message
                       << "\n";
     }
@@ -570,7 +582,13 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         std::cerr << "svlens cdc: error: " << err.hier_path << ": " << err.message << "\n";
 
     sv_cdccheck::ConnectivityBuilder connectivity(compilation, classifier->getFFNodes());
-    connectivity.analyze();
+    std::vector<sv_cdccheck::CrossingReport> boundaries;
+    std::vector<sv_cdccheck::OutputRoute> outputRoutes;
+    sv_cdccheck::AnalysisResult result;
+    if (opts.extendedChecks)
+        connectivity.analyzeExtended(boundaries, outputRoutes, result.structural.emplace().ports);
+    else
+        connectivity.analyze();
 
     if (opts.verbose)
         std::cout << "  FF-to-FF edges: " << connectivity.getEdges().size() << "\n";
@@ -628,9 +646,21 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
 
     sv_cdccheck::SyncVerifier verifier(crossings, classifier->getFFNodes(),
                                        connectivity.getEdges(), &clockDb);
+    verifier.setExtendedChecks(opts.extendedChecks);
+    verifier.setOutputRoutes(outputRoutes);
     verifier.setRequiredStages(opts.syncStages);
     verifier.setSyncCellInstances(std::move(syncCellInstances));
     verifier.analyze();
+    if (opts.extendedChecks) {
+        sv_cdccheck::appendClockRules(compilation, clockDb, classifier->getFFNodes(), connectivity.getEdges(),
+                                      opts.syncStages, crossings, inputs.safeMuxCells, opts.checkClockMux);
+        sv_cdccheck::appendResetRules(compilation, clockDb, classifier->getFFNodes(), connectivity.getEdges(),
+                                      opts.syncStages, crossings, *result.structural);
+        checkSetup(compilation, inputs, clockDb, connectivity.getEdges(), classifier->getFFNodes(), unresolvedTargets,
+                   clockAnalyzer.skippedSdcRelationshipGroups(), crossings);
+    }
+    for (auto& report : boundaries)
+        crossings.push_back(std::move(report));
 
     // Record the clock boundary of a named req/ack primitive even when its
     // internal FF graph is opaque to the generic crossing detector. A name
@@ -692,7 +722,6 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         c.waiver = std::move(record);
     }
 
-    sv_cdccheck::AnalysisResult result;
     for (size_t i = 0; i < waivers.size(); ++i) {
         if (waiverUsed[i])
             continue;

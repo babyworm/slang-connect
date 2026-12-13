@@ -12,6 +12,7 @@ modules in the sources are not reported.
 - `version` -- report format version, `"1.0"` (see [Versions](#versions))
 - `tool_version` -- svlens version that wrote the report, e.g. `"0.4.0"`
 - `summary`
+- `structural` (only with `--extended-checks`)
 - `domains`
 - `reset_usage`
 - `crossings`
@@ -27,6 +28,25 @@ modules in the sources are not reported.
 
 The exit code is `violations` (plus `cautions` with `--strict`), capped at
 254; see [`cli-help.md`](../cli-help.md#exit-codes).
+
+## `structural`
+
+The optional [extended checks](../cdc-extended-checks.md) add an inventory of the
+elaborated design before waiver application and gated-crossing filtering.
+
+- `flops` counts classified FF nodes.
+- `clocks` gives each used or declared source, its `origin` (`sdc`, `yaml`,
+  `derived` or `inferred`), signal, master, FF count and nullable period in ns.
+- `clock_matrix` and `reset_matrix` count directed physical FF edges by
+  clock domain and by local reset pin respectively. Each entry has `from`,
+  `to` and `edges`. An absent pin is an empty string.
+- `rdc_matrix` counts only same-clock RDC candidates. It groups the
+  effective reset roots with active polarity after resolving aliases and
+  inversions. `none` denotes a receiver without an effective async reset.
+- `reset_clocks` counts classified FFs by reset pin, clock and async flag.
+- `ports` lists top input and output ports and the domains of their first
+  captures or last drivers. An empty domain list means no data or control
+  endpoint was resolved. Clock and asynchronous reset pins are separate.
 
 ## `domains[*]`
 - `name`
@@ -225,10 +245,12 @@ v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
   on, an enabled flop, an observer flop on one bit of the synchronized
   value, and an edge detector's delay flop are not stages. `--sync-stages N`
   compares against this count. Present only when a chain was counted; absent
-  for `none`, `sync_cell` and `mux_sync`. `sync_type` and `sync_stages`
+  for `none`, `sync_cell` and `mux_sync` except that extended `Reset_release`
+  reports can record the release stage count with `sync_type: none`. `sync_type` and `sync_stages`
   always agree for flop chains, including the `Ac_cdc12` quasi-static hint
   record.
-- `rule` -- the rule id (`Ac_cdc01` ... `Ac_cdc12`, or a convention rule).
+- `rule` -- the rule id (`Ac_cdc01` ... `Ac_cdc12`, a convention rule or
+  an [extended rule](../cdc-extended-checks.md#interpreting-the-findings)).
   When `--sync-stages` makes a short chain a VIOLATION, `rule` keeps a more
   specific rule the crossing already had (`Ac_cdc02`, `Ac_cdc03`,
   `Ac_cdc04`, ...); `Ac_cdc01` is used only when none applies. The
@@ -252,7 +274,8 @@ v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
 - `relationship` -- one of `asynchronous`, `same_source`, `divided`,
   `physically_exclusive`, `logically_exclusive`, `gated`, or
   `not_applicable` (single-clock records such as `Ac_cdc05` clock-mux
-  findings). Never empty. `asynchronous` is declared (SDC
+  findings). Extended checks can also use `reset`, `port_boundary` or
+  `unknown`. Never empty. `asynchronous` is declared (SDC
   `set_clock_groups -asynchronous`, clock YAML `async`) or assumed for two
   clocks with different root sources that nothing relates; the clocks' names
   do not change it (before v0.4.0 a clock not named like one read

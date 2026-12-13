@@ -112,7 +112,7 @@ svlens help all
 - large-SoC waiver / baseline rollout and CI gates: [`docs/waiver-baselines.md`](docs/waiver-baselines.md)
 - SARIF / PR-summary conversion: [`docs/report-integration.md`](docs/report-integration.md)
 - release / packaging flow: [`docs/release.md`](docs/release.md)
-- current release notes: [`docs/releases/v0.4.1.md`](docs/releases/v0.4.1.md)
+- current release notes: [`docs/releases/v0.5.0.md`](docs/releases/v0.5.0.md)
 - contributing guide: [`CONTRIBUTING.md`](CONTRIBUTING.md)
 - feature roadmap: [`docs/design/feature-roadmap.md`](docs/design/feature-roadmap.md)
 
@@ -300,9 +300,16 @@ svlens cdc -f rtl/filelist.f --top soc_top --waiver waivers/cdc_waivers.yaml --s
 # Strict CI mode (JSON only, quiet: prints the failing crossings and a summary line)
 svlens cdc -f rtl/filelist.f --top soc_top --format json --strict -q
 
+# Review reset domains, clock gates, bit-level joins and ports
+svlens cdc -f rtl/filelist.f --top soc_top --extended-checks --format json
+
 # Export DOT graph
 svlens cdc -f rtl/filelist.f --top soc_top --dump-graph cdc_graph.dot
 ```
+
+The optional [extended structural checks](docs/cdc-extended-checks.md) add
+reset and clock diagnostics and refine synchronizer grouping. They can change
+the findings counted by `--strict`.
 
 `--sync-stages 3` makes every recognized synchronizer with fewer than 3
 counted stages a VIOLATION -- 2-FF chains (including registered 2-flop sync

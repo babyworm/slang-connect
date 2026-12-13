@@ -22,6 +22,7 @@ struct CdcCliOptions {
     bool quiet = false;
     bool verbose = false;
     bool ignoreGated = false;
+    bool extendedChecks = false;
     bool autoClocks = false;
     bool showHelp = false;
     bool showVersion = false;

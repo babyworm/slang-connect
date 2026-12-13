@@ -554,6 +554,12 @@ severities:
 
 ## cdc reference
 
+Use `--extended-checks` for [additional structural CDC and RDC checks](cdc-extended-checks.md).
+The corresponding option for `svlens all` is `--cdc-extended-checks`.
+This opt-in mode checks effective reset roots, gate controls, actual
+synchronizer joins, bit-level port dependencies and analysis coverage.
+New cautions count with `--strict`. The default rules are unchanged.
+
 Defaults: output directory `./cdc_reports/`, `--format all` (`md`, `json`,
 `html`, `sdc`, `waiver`; `--dump-graph` adds a DOT file).
 

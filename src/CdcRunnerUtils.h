@@ -7,6 +7,7 @@
 #include "sv-cdccheck/waiver.h"
 
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_set>
 
@@ -17,6 +18,7 @@ struct CdcInputs {
     std::optional<sv_cdccheck::SdcConstraints> sdc;
     std::optional<sv_cdccheck::ClockYamlParser> clockYaml;
     sv_cdccheck::WaiverManager waivers;
+    std::set<std::string> declaredCells;
     std::unordered_set<std::string> safeMuxCells;  // built-ins + flags + --cdc-config
     std::unordered_set<std::string> safeSyncCells; // built-ins + flags + --cdc-config
 };

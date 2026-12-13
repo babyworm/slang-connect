@@ -308,7 +308,17 @@ void SyncVerifier::detectCombBeforeSync() {
             continue;
         // Find the edge for this crossing
         const FFEdge* edge = findEdge(crossing.source_signal, crossing.dest_signal);
-        if (!edge || !edge->has_comb_logic)
+        if (!edge)
+            continue;
+        if (extended_checks_) {
+            if (edge->mux_select)
+                crossing.rationale += " Capture mux-select=" + crossing.source_signal + ".";
+            if (edge->reconvergent)
+                crossing.rationale += " Multiple paths from reconvergent-source=" + crossing.source_signal + ".";
+            if (edge->has_comb_logic && !edge->operation.empty())
+                crossing.rationale += " Pre-capture op=" + edge->operation + ".";
+        }
+        if (!edge->has_comb_logic)
             continue;
 
         // Logic in front of a crossing with no synchronizer at all adds a
@@ -516,53 +526,11 @@ void SyncVerifier::analyze() {
     detectSyncedEnableCapture();
 
     // Phase 3: Detect reconvergence
-    detectReconvergence();
-
-    // Phase 3b: Detect wide-bus crossings without gray code or handshake.
-    // A multi-bit register crossing through a plain TwoFF/ThreeFF chain
-    // suffers per-bit metastability skew at the sync output -- some bits
-    // resolve a cycle before others, so the receiver can momentarily see
-    // intermediate values. Cummings' canonical fix is gray coding (only
-    // one bit changes at a time) or single-bit handshake. Flag this as
-    // Ac_cdc04 so users see the hazard. Skip when the crossing already
-    // has a more specific rule (e.g., Ac_cdc02 / Ac_cdc06) and skip
-    // signals that show a clear gray-coding hint (name contains "gray"
-    // or "gry") so legitimate async-FIFO pointer crossings are not
-    // false-flagged. The svlens GrayCode classifier requires an explicit
-    // XOR-tree pattern that user code does not always expose; the name
-    // heuristic is a conservative fallback.
-    // Look at the leaf signal name only (chars after the last `.`); the
-    // enclosing module path can legitimately contain words like "gray"
-    // (e.g. fixture 15 `bus_cdc_no_gray.data_a`) and we don't want to
-    // suppress the bus-CDC rule on those.
-    auto looks_like_gray = [](const std::string& path) {
-        std::string leaf = path.substr(path.rfind('.') + 1);
-        std::transform(leaf.begin(), leaf.end(), leaf.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        return leaf.find("gray") != std::string::npos || leaf.find("gry") != std::string::npos;
-    };
-    for (auto& c : crossings_) {
-        if (!isFlopChainSync(c.sync_type))
-            continue;
-        if (!c.rule.empty() && c.rule != "Ac_cdc01" && c.rule != "Ac_cdc03")
-            continue;
-        auto src_it = ff_by_path_.find(c.source_signal);
-        if (src_it == ff_by_path_.end()) continue;
-        if (src_it->second->width < 2) continue;
-        // A Johnson counter or a gray-coded register changes one bit per
-        // clock (detectJohnsonCounter, detectGrayCodePattern).
-        if (src_it->second->twisted_ring || isGrayCounter(*src_it->second))
-            continue;
-        if (looks_like_gray(c.source_signal))
-            continue;
-        c.category = ViolationCategory::Caution;
-        c.severity = Severity::Medium;
-        c.id = "CAUTION-" + std::to_string(++caution_counter_);
-        c.rule = "Ac_cdc04";
-        c.recommendation = "[Ac_cdc04] Wide-bus crossing without gray code or "
-            "handshake. Per-bit skew at the sync output may produce "
-            "intermediate values. Consider gray coding the bus or gating "
-            "with a single-bit handshake.";
+    if (extended_checks_)
+        detectBitReconvergence();
+    else {
+        detectReconvergence();
+        detectLegacyBusCrossings();
     }
 
     // Phase 4: Detect reset synchronizer issues
@@ -598,6 +566,52 @@ void SyncVerifier::analyze() {
     // Phase 13: --sync-stages is a requirement, so a short chain stays a
     // VIOLATION whatever review hint a later phase attached to it.
     enforceRequiredStages();
+}
+
+void SyncVerifier::detectLegacyBusCrossings() {
+    // Phase 3b: Detect wide-bus crossings without gray code or handshake.
+    // A multi-bit register crossing through a plain TwoFF/ThreeFF chain
+    // suffers per-bit metastability skew at the sync output -- some bits
+    // resolve a cycle before others, so the receiver can momentarily see
+    // intermediate values. Cummings' canonical fix is gray coding (only
+    // one bit changes at a time) or single-bit handshake. Flag this as
+    // Ac_cdc04 so users see the hazard. Skip when the crossing already
+    // has a more specific rule (e.g., Ac_cdc02 / Ac_cdc06) and skip
+    // names containing "gray" or "gry" only for compatibility. Extended
+    // checks require structural evidence of the encoding.
+    // Look at the leaf signal name only (chars after the last `.`); the
+    // enclosing module path can legitimately contain words like "gray"
+    // (e.g. fixture 15 `bus_cdc_no_gray.data_a`) and we don't want to
+    // suppress the bus-CDC rule on those.
+    auto looks_like_gray = [](const std::string& path) {
+        std::string leaf = path.substr(path.rfind('.') + 1);
+        std::transform(leaf.begin(), leaf.end(), leaf.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return leaf.find("gray") != std::string::npos || leaf.find("gry") != std::string::npos;
+    };
+    for (auto& c : crossings_) {
+        if (!isFlopChainSync(c.sync_type))
+            continue;
+        if (!c.rule.empty() && c.rule != "Ac_cdc01" && c.rule != "Ac_cdc03")
+            continue;
+        auto src_it = ff_by_path_.find(c.source_signal);
+        if (src_it == ff_by_path_.end()) continue;
+        if (src_it->second->width < 2) continue;
+        // A Johnson counter or a gray-coded register changes one bit per
+        // clock (detectJohnsonCounter, detectGrayCodePattern).
+        if (src_it->second->twisted_ring || isGrayCounter(*src_it->second))
+            continue;
+        if (looks_like_gray(c.source_signal))
+            continue;
+        c.category = ViolationCategory::Caution;
+        c.severity = Severity::Medium;
+        c.id = "CAUTION-" + std::to_string(++caution_counter_);
+        c.rule = "Ac_cdc04";
+        c.recommendation = "[Ac_cdc04] Wide-bus crossing without gray code or "
+            "handshake. Per-bit skew at the sync output may produce "
+            "intermediate values. Consider gray coding the bus or gating "
+            "with a single-bit handshake.";
+    }
 }
 
 void SyncVerifier::enforceRequiredStages() {
@@ -702,7 +716,7 @@ void SyncVerifier::detectGrayCodePattern() {
         if (!c.source_domain || !c.dest_domain) continue;
         if (!isFlopChainSync(c.sync_type))
             continue;
-        if (!c.rule.empty() && c.rule != "Ac_cdc01" && c.rule != "Ac_cdc03")
+        if (!c.rule.empty() && c.rule != "Ac_cdc01" && (extended_checks_ || c.rule != "Ac_cdc03"))
             continue;
         const auto src = ff_by_path_.find(c.source_signal);
         if (src == ff_by_path_.end() || ambiguous_ff_paths_.contains(c.source_signal) || !isGrayCounter(*src->second))
@@ -1166,7 +1180,7 @@ void SyncVerifier::detectJohnsonCounter() {
     for (auto& c : crossings_) {
         if (c.sync_type != SyncType::AsyncFIFO && c.sync_type != SyncType::GrayCode && !isFlopChainSync(c.sync_type))
             continue;
-        if (!c.rule.empty() && c.rule != "Ac_cdc01" && c.rule != "Ac_cdc03")
+        if (!c.rule.empty() && c.rule != "Ac_cdc01" && (extended_checks_ || c.rule != "Ac_cdc03"))
             continue;
         const auto src = ff_by_path_.find(c.source_signal);
         if (src == ff_by_path_.end() || ambiguous_ff_paths_.contains(c.source_signal) || !src->second->twisted_ring)

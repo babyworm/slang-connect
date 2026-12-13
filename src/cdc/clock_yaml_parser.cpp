@@ -252,6 +252,7 @@ std::vector<std::string> ClockYamlParser::applyTo(ClockDatabase& clock_db) const
             if (!existing) {
                 auto src = std::make_unique<ClockSource>();
                 src->name = out.signal;
+                src->declaration = ClockSource::Declaration::Yaml;
                 src->id = yaml_src.name + "_" + out.signal;
                 src->origin_signal = out.signal;
                 src->type = ClockSource::Type::Primary;

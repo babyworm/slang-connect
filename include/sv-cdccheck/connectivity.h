@@ -16,6 +16,9 @@ public:
                         const std::vector<std::unique_ptr<FFNode>>& ff_nodes);
 
     void analyze();
+    /// Add bit evidence to FF edges and return port diagnostics and output routes.
+    void analyzeExtended(std::vector<CrossingReport>& boundaries, std::vector<OutputRoute>& outputs,
+                         std::vector<PortSummary>& ports);
     const std::vector<FFEdge>& getEdges() const;
 
 private:
@@ -27,7 +30,9 @@ private:
     std::unordered_map<std::string, FFNode*> buildFFOutputMap() const;
 
     /// For each FF, check if its fanin signals include another FF's output
-    void findFFtoFFEdges(const std::unordered_map<std::string, FFNode*>& output_map);
+    void findFFtoFFEdges(const std::unordered_map<std::string, FFNode*>& output_map,
+                         std::vector<CrossingReport>* boundaries = nullptr,
+                         std::vector<OutputRoute>* outputs = nullptr);
 };
 
 } // namespace sv_cdccheck
