@@ -44,7 +44,7 @@ for token in "Required:" "Common:" "Metrics-specific:" "Outputs:" "Examples:" "E
     require_token "$METRICS_HELP" "$token" "metrics help"
 done
 require_token "$METRICS_HELP" "docs/schema/metrics_report.md" "metrics help"
-require_token "$METRICS_HELP" "svlens metrics v0.5.0" "metrics help"
+require_token "$METRICS_HELP" "svlens metrics v0.5.2" "metrics help"
 # Both baseline warnings that cli-help.md and the schema describe.
 require_token "$METRICS_HELP" "by another svlens version is compared with a warning" "metrics help"
 require_token "$METRICS_HELP" "not record those options" "metrics help"
@@ -53,12 +53,12 @@ ALL_HELP="$($SVLENS_BINARY all --help)"
 for token in "Required:" "Common:" "Outputs:" "Examples:" "Exit Codes:" "Limitations:" "Notes:" "Docs:"; do
     require_token "$ALL_HELP" "$token" "all help"
 done
-require_token "$ALL_HELP" "svlens all v0.5.0" "all help"
+require_token "$ALL_HELP" "svlens all v0.5.2" "all help"
 require_token "$ALL_HELP" "metrics_report.json" "all help"
 
 # Backward compat: 'both' still works as alias
 BOTH_ALIAS="$($SVLENS_BINARY help both)"
-require_token "$BOTH_ALIAS" "svlens all v0.5.0" "both alias"
+require_token "$BOTH_ALIAS" "svlens all v0.5.2" "both alias"
 require_token "$BOTH_ALIAS" "Exit Codes:" "both alias"
 
 # root-15: one usage form per mode, identical in root help and the mode's help;
@@ -89,7 +89,7 @@ fi
 # gap-11: uniform subcommand help pages.
 for mode in conn cdc metrics all; do
     page="$("$SVLENS_BINARY" help "$mode")"
-    require_token "$(head -1 <<<"$page")" "svlens $mode v0.5.0 -- " "svlens help $mode header"
+    require_token "$(head -1 <<<"$page")" "svlens $mode v0.5.2 -- " "svlens help $mode header"
     require_token "$page" "-h, --help" "svlens help $mode"
     if grep -q "Severity::\|—" <<<"$page"; then
         echo "FAIL: svlens help $mode shows an internal name or an em dash" >&2

@@ -77,6 +77,35 @@ static std::string eventSignalPath(const slang::ast::Expression& expr) {
     return {};
 }
 
+// Report labels such as mem[addr] distinguish write ports, but an SVA
+// module must resolve the memory and address in their declaration scopes.
+// Keep fields after the row select and ignore per-byte loop indices.
+static std::string dynamicWriterPath(const slang::ast::Expression& target) {
+    using namespace slang::ast;
+    if (const auto* field = target.as_if<MemberAccessExpression>()) {
+        const auto base = dynamicWriterPath(field->value());
+        return base.empty() ? std::string{} : base + "." + std::string(field->member.name);
+    }
+    if (const auto* slice = target.as_if<RangeSelectExpression>())
+        return dynamicWriterPath(slice->value());
+    const auto* select = target.as_if<ElementSelectExpression>();
+    if (!select)
+        return {};
+    const auto base = eventSignalPath(select->value());
+    if (base.empty() || select->selector().getConstant())
+        return dynamicWriterPath(select->value());
+
+    // A procedural temporary has no usable path in the assertion module.
+    bool visible = true;
+    select->selector().visit(makeVisitor([&](auto&, const NamedValueExpression& ref) {
+        const auto* scope = ref.symbol.getParentScope();
+        visible &= scope && (scope->asSymbol().kind == SymbolKind::InstanceBody ||
+                             scope->asSymbol().kind == SymbolKind::GenerateBlock);
+    }));
+    const auto address = eventSignalPath(select->selector());
+    return visible && !address.empty() ? base + "[" + address + "]" : std::string{};
+}
+
 // Parse a single SignalEventControl into EventInfo
 static EventInfo parseSignalEvent(const slang::ast::SignalEventControl& sec) {
     EventInfo info;
@@ -1975,11 +2004,18 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                 collectAssignedVars(*inner_stmt, assign_infos, {});
                 const SliceWriters writers(scope, assign_infos);
                 for (auto& info : assign_infos) {
-                    const auto suffix = writers.suffix(info.lhs_name, *info.target, dynamic);
-                    if (suffix.empty())
+                    const auto port = dynamic.suffix(*info.target);
+                    const auto slice = writers.fixedSuffix(info.lhs_name, *info.target);
+                    if (port.empty() && slice.empty())
                         continue;
-                    info.lhs_name += suffix;
-                    info.declared_path = inst_path + "." + info.lhs_name;
+                    info.lhs_name += port + slice;
+                    if (port.empty() || port.starts_with("[*]"))
+                        info.declared_path = inst_path + "." + info.lhs_name;
+                    else {
+                        info.declared_path = dynamicWriterPath(*info.target);
+                        if (!info.declared_path.empty())
+                            info.declared_path += slice;
+                    }
                     info.lhs_width = static_cast<int>(info.target->type->getBitWidth());
                 }
                 unstated = blockingWriteRoots(*inner_stmt);
@@ -2058,7 +2094,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     const auto& var_infos = infos_by_var[var_name];
                     if (ff->declared_path.empty()) {
                         for (const auto* ai : var_infos) {
-                            if (!ai->declared_path.empty()) {
+                            if (ai->lhs_width > 0) {
                                 ff->declared_path = ai->declared_path;
                                 ff->width = ai->lhs_width;
                                 break;
