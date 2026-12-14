@@ -41,6 +41,87 @@ module top(input logic clk_a, clk_b, rst_a_n, rst_b_n, d, e, sel, output logic q
     def findings(self, rule, *args, **kwargs):
         return [c for c in self.run_case(*args, **kwargs) if c["rule"] == rule]
 
+    def test_async_guard_is_not_data(self):
+        for name in ("clear_n", "rst_sync_n"):
+            body = ("logic s1, " + name + ";\n" + ff("s1", "1'b1")
+                    + ff(name, "s1") + ff("q", "d", name))
+            self.assertFalse(self.findings("Rdc_crossing", body))
+
+    def test_async_guard_distinguished_from_functional_use(self):
+        release = "logic s1, clear_n;" + ff("s1", "1'b1") + ff("clear_n", "s1")
+        for expr in ("clear_n & d", "clear_n ? d : e"):
+            rows = self.run_case(release + ff("q", expr, "clear_n"))
+            self.assertIn("Reset_data", {r["rule"] for r in rows})
+            self.assertIn("Rdc_crossing", {r["rule"] for r in rows})
+        nested = ff("q", "d", "clear_n").replace("else q", "else if (clear_n & sel) q")
+        self.assertTrue(self.findings("Rdc_crossing", release + nested))
+        nested = nested.replace("clear_n & sel", "en")
+        for enable, live in (("clear_n & sel", True), ("sel", False)):
+            body = release + f"wire en = {enable};" + nested
+            self.assertEqual(bool(self.findings("Rdc_crossing", body)), live)
+
+    def test_partial_source_reset(self):
+        for bit in (0, 1):
+            for read in ("x[0]", "x[1]", "|x"):
+                with self.subTest(bit=bit, read=read):
+                    body = f"""
+logic [1:0] x;
+always_ff @(posedge clk_a or negedge rst_a_n)
+    if (!rst_a_n) x[{bit}] <= 0; else x <= {{d,e}};
+""" + ff("q", read, "rst_b_n")
+                    hits = self.findings("Rdc_crossing", body)
+                    self.assertEqual(len(hits), int(read == "|x" or read == f"x[{bit}]"))
+                    if hits:
+                        self.assertIn(f"[{bit}] -> [0]", hits[0]["rationale"])
+
+    def test_partial_destination_reset(self):
+        for bit in (0, 1):
+            body = ff("q", "d") + ff("r", "e") + f"""
+logic [1:0] x;
+always_ff @(posedge clk_a or negedge rst_a_n)
+    if (!rst_a_n) x[{bit}] <= 0; else x <= {{q,r}};
+"""
+            [hit] = self.findings("Rdc_crossing", body)
+            self.assertEqual(hit["source"], "top.q" if bit == 0 else "top.r")
+            self.assertIn(f"[0] -> [{1 - bit}]", hit["rationale"])
+            self.assertIn(" -> none", hit["rationale"])
+            self.assertEqual(hit["path"][-1], "top.x")
+
+    def test_partial_reset_preserves_lane_mapping(self):
+        body = """
+logic [3:0] x, y;
+always_ff @(posedge clk_a or negedge rst_a_n)
+    if (!rst_a_n) x[2:1] <= 0; else x <= {d,e,d,e};
+always_ff @(posedge clk_a or negedge rst_a_n)
+    if (!rst_a_n) y[1:0] <= 0; else y <= x;
+"""
+        [hit] = self.findings("Rdc_crossing", body)
+        self.assertIn("[2] -> [2]", hit["rationale"])
+        self.assertNotIn("[1] -> [1]", hit["rationale"])
+        self.assertFalse(self.findings("Rdc_crossing", body.replace("y[1:0]", "y[2:1]")))
+
+    def test_packed_reset_cone_through_port(self):
+        defs = """
+module child(input logic clk_a, d, input logic [0:1] rst_bus, output logic q);
+""" + ff("q", "d", "rst_bus[1]") + "endmodule\n"
+        for source, risky in (("rst_a_n & sel", True), ("rst_a_n", False)):
+            body = f"child u(clk_a, d, {{rst_b_n, {source}}}, q);"
+            self.assertEqual(bool(self.findings("Reset_logic", body, prefix=defs)), risky)
+
+    def test_packed_reset_cone(self):
+        for packed, bit in (("[1:0]", 0), ("[0:1]", 1), ("[4:3]", 3)):
+            with self.subTest(packed=packed):
+                wire = f"wire {packed} rst_bus = {{rst_b_n,VALUE}};"
+                reset = f"rst_bus[{bit}]"
+                [hit] = self.findings("Reset_logic", wire.replace("VALUE", "rst_a_n & sel") + ff("q", "d", reset))
+                self.assertIn("top.sel", hit["rationale"])
+                self.assertNotIn("top.rst_b_n", hit["rationale"])
+                tied = wire.replace("VALUE", "1'b1") + ff("q", "d", reset) + ff("r", "q")
+                self.assertTrue(self.findings("Reset_constant", tied))
+                self.assertFalse(self.findings("Rdc_crossing", tied))
+                inverted = wire.replace("VALUE", "~rst_a_n") + ff("q", "d", reset, high=True) + ff("r", "q")
+                self.assertFalse(self.findings("Rdc_crossing", inverted))
+
     def test_rdc_data_and_control(self):
         for expr, reset, role in (("q", "rst_b_n", "data"), ("q", None, "data"),
                                   ("q ? e : r", "rst_b_n", "control")):

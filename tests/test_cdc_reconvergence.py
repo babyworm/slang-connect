@@ -295,6 +295,170 @@ always_ff @(posedge clk_b) begin first <= payload; q <= first[1]; end
         self.assertEqual(row["category"], "INFO")
         self.assertIn("top.payload[1] -> top.first[1] -> top.q[0]", row["rationale"])
 
+    def test_memory_read_preserves_the_captured_lane(self):
+        for source in ("logic [3:0] mem [2];", "logic [1:0][3:0] mem;"):
+            for index in ('1', 'sel'):
+                for lane in (0, 1):
+                    for extended in (False, True):
+                        with self.subTest(source=source, index=index, lane=lane, extended=extended):
+                            row, = self.run_cdc(f"""
+{source}
+logic [1:0] first;
+always_ff @(posedge clk_a) mem[sel] <= {{e,d,e,d}};
+always_ff @(posedge clk_b) begin
+  first <= {{mem[{index}][3], 1'b0}};
+  q <= first[{lane}];
+end
+""", extended=extended)
+                            if lane:
+                                self.assertEqual(row["sync_type"], "two_ff")
+                                self.assertNotIn("unresolved bit mapping", row["rationale"])
+                            else:
+                                self.assertEqual((row["category"], row["sync_type"]), ("VIOLATION", "none"))
+
+    def test_same_register_supplies_data_and_async_enable(self):
+        for enable in ("s[1]", "sel"):
+            for extended in (False, True):
+                with self.subTest(enable=enable, extended=extended):
+                    row, = self.run_cdc(f"""
+logic [1:0] s;
+logic first;
+always_ff @(posedge clk_a) s <= {{d, e}};
+always_ff @(posedge clk_b) begin
+  if ({enable}) first <= s[0];
+  q <= first;
+end
+""", extended=extended)
+                    if enable == "sel":
+                        self.assertEqual(row["sync_type"], "two_ff")
+                    else:
+                        self.assertEqual((row["category"], row["sync_type"]), ("VIOLATION", "none"))
+                        self.assertIn("control", row["rationale"].lower())
+
+    def test_dynamic_memory_write_is_not_a_sync_stage(self):
+        for write in ("first <= src; mem[sel] <= first;", "mem[sel] <= src; first <= mem[sel];"):
+            for extended in (False, True):
+                with self.subTest(write=write, extended=extended):
+                    row, = self.run_cdc(f"""
+logic src, first;
+logic mem [2];
+always_ff @(posedge clk_a) src <= d;
+always_ff @(posedge clk_b) begin {write} end
+assign q = {"mem[0]" if write.startswith("first") else "first"};
+""", extended=extended)
+                    self.assertEqual((row["category"], row["sync_type"]), ("VIOLATION", "none"))
+
+    def test_selector_is_not_a_disjoint_data_bit(self):
+        for extended in (False, True):
+            row, = self.run_cdc("""
+logic s, first;
+always_ff @(posedge clk_a) s <= sel;
+wire value = s ? d : e;
+always_ff @(posedge clk_b) begin first <= value; q <= first; end
+""", extended=extended)
+            self.assertEqual((row["category"], row["sync_type"]), ("VIOLATION", "none"))
+            self.assertNotIn("different bit", row["rationale"])
+            self.assertIn("control", row["rationale"].lower())
+
+    def test_second_stage_must_copy_the_crossing_bit(self):
+        for extended in (False, True):
+            for lane in (0, 1):
+                with self.subTest(extended=extended, lane=lane):
+                    row, = self.run_cdc(f"""
+logic s;
+logic [1:0] meta;
+always_ff @(posedge clk_a) s <= d;
+always_ff @(posedge clk_b) begin
+    meta <= {{s, 1'b0}};
+    q <= meta[{lane}];
+end
+assign r = meta[1];
+""", extended=extended)
+                    if lane == 0:
+                        self.assertEqual((row["category"], row["sync_type"]), ("VIOLATION", "none"))
+                        self.assertIn("bit", row["rationale"])
+                    else:
+                        self.assertEqual((row["category"], row["rule"]), ("CAUTION", "Ac_cdc05"))
+
+    def test_first_stage_output_tap_is_bit_specific(self):
+        for extended in (False, True):
+            for tap in ("meta[1]", "meta[0]", "q", "meta[1] & e"):
+                with self.subTest(extended=extended, tap=tap):
+                    row, = self.run_cdc(f"""
+logic s;
+logic [1:0] meta;
+always_ff @(posedge clk_a) s <= d;
+always_ff @(posedge clk_b) begin
+    meta <= {{s, 1'b0}};
+    q <= meta[1];
+end
+assign r = {tap};
+""", extended=extended)
+                    if "meta[1]" in tap:
+                        self.assertEqual((row["category"], row["rule"]), ("CAUTION", "Ac_cdc05"))
+                        self.assertIn("top.r", row["rationale"])
+                    else:
+                        self.assertEqual(row["category"], "INFO")
+
+    def test_duplicate_synchronizers_inside_a_packed_register(self):
+        for load, capture, duplicate in (("{s, s}", "meta", True),
+                                         ("{2{s}}", "meta", True),
+                                         ("{s, s}", "{2{meta[0]}}", False),
+                                         ("{s, s}", "{1'b0, meta[0]}", False)):
+            with self.subTest(load=load, capture=capture):
+                row, = self.run_cdc(f"""
+logic s;
+logic [1:0] meta, last;
+always_ff @(posedge clk_a) s <= d;
+always_ff @(posedge clk_b) begin
+    meta <= {load};
+    last <= {capture};
+end
+assign {{q,r}} = last;
+""")
+                if duplicate:
+                    self.assertEqual((row["category"], row["rule"]), ("CAUTION", "Ac_cdc03"))
+                    self.assertIn("duplicate=top.s[0] chains=2", row["rationale"])
+                else:
+                    self.assertNotIn("duplicate=", row["rationale"])
+                    expected = "Ac_cdc05" if capture == "{2{meta[0]}}" else "Ac_cdc01"
+                    self.assertEqual(row["rule"], expected)
+
+    def test_split_second_stage_uses_distinct_bits(self):
+        for load, other, rule in (("{s,s}", 1, "Ac_cdc03"),
+                                  ("{s,s}", 0, "Ac_cdc05"),
+                                  ("payload", 1, "Ac_cdc04"),
+                                  ("{1'b0,s}", 1, "Ac_cdc01")):
+            with self.subTest(load=load, other=other):
+                row, = self.run_cdc(f"""
+logic s;
+logic [1:0] payload, meta;
+always_ff @(posedge clk_a) begin s <= d; payload <= {{d,e}}; end
+always_ff @(posedge clk_b) begin
+    meta <= {load};
+    q <= meta[0];
+    r <= meta[{other}];
+end
+""")
+                self.assertEqual(row["rule"], rule)
+
+    def test_output_shortens_required_chain(self):
+        for tap in ("second", "third"):
+            with self.subTest(tap=tap):
+                row, = self.run_cdc(f"""
+logic s, first, second, third;
+always_ff @(posedge clk_a) s <= d;
+always_ff @(posedge clk_b) begin
+    first <= s;
+    second <= first;
+    third <= second;
+end
+assign q = third;
+assign r = {tap};
+""", "--sync-stages", "3")
+                self.assertEqual(row["sync_stages"], 2 if tap == "second" else 3)
+                self.assertEqual(row["category"], "VIOLATION" if tap == "second" else "INFO")
+
 
 if __name__ == "__main__":
     unittest.main()

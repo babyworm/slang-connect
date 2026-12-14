@@ -12,6 +12,7 @@ struct CdcCliOptions {
     std::string outputDir = "./cdc_reports";
     std::string format = "all";
     std::string sdcFile;
+    bool sgdc = false;
     std::string clockYamlFile;
     std::string waiverFile;
     std::string dumpGraphFile;

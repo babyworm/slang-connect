@@ -22,6 +22,7 @@
 #include "slang/ast/symbols/VariableSymbols.h"
 
 #include <algorithm>
+#include <algorithm>
 #include <charconv>
 #include <map>
 #include <set>
@@ -136,6 +137,8 @@ struct Usage {
     Level test;
     std::optional<bool> asyncHigh;
     Paths data, controls;
+    // Empty means that the async branch covers the complete register.
+    std::vector<std::pair<int, int>> resetBits;
     struct Branch {
         int writes = 0;
         std::optional<bool> constant;
@@ -152,14 +155,35 @@ struct ResetGraph {
     std::unordered_map<std::string, const FFNode*> flops;
     std::unordered_map<const FFNode*, Level> pins;
 
-    void driver(const std::string& name, const Expression& value, const std::vector<const Expression*>& guards = {}) {
+    void driver(const std::string& name, const Expression& value, const std::vector<const Expression*>& guards = {},
+                const Type* target = nullptr) {
         if (name.empty())
             return;
         if (value.type->getBitWidth() > 1) {
-            const auto* bundle = value.type->getCanonicalType().as_if<PackedStructType>();
-            if (!bundle)
+            const auto& type = target ? *target : *value.type;
+            const auto* bundle = type.getCanonicalType().as_if<PackedStructType>();
+            const auto& rhs = value.unwrapImplicitConversions();
+            const auto parts = positionalOperands(rhs);
+            if (!bundle) {
+                // Preserve declared indices even for ascending packed ranges.
+                // Only scalar operands can independently drive reset pins here.
+                if (parts.empty() || !type.isIntegral() || !type.hasFixedRange() ||
+                    type.getBitWidth() != rhs.type->getBitWidth())
+                    return;
+                const auto range = type.getFixedRange();
+                if (range.fullWidth() != type.getBitWidth())
+                    return;
+                int64_t index = range.left;
+                for (const auto* part : parts) {
+                    if (!part)
+                        break;
+                    const auto width = part->type->getBitWidth();
+                    if (width == 1)
+                        driver(name + "[" + std::to_string(index) + "]", *part, guards);
+                    index += (range.left > range.right ? -1LL : 1LL) * width;
+                }
                 return;
-            const auto parts = positionalOperands(value.unwrapImplicitConversions());
+            }
             const auto source = reference(value.unwrapImplicitConversions());
             size_t index = 0;
             for (const auto& field : bundle->membersOfType<FieldSymbol>()) {
@@ -301,6 +325,14 @@ struct ResetGraph {
             if (test.path.empty())
                 continue;
             auto& side = use.sides[i < split ? 1 : 0];
+            if (ff->width > 1 && use.asyncHigh && (i < split) == (*use.asyncHigh == test.high) &&
+                (!side.writes || !use.resetBits.empty())) {
+                const auto span = constantBitSpan(*write.target);
+                if (span && span->total == ff->width && span->width < ff->width)
+                    use.resetBits.emplace_back(int(span->lsb), int(span->lsb + span->width));
+                else
+                    use.resetBits.clear();
+            }
             ++side.writes;
             if (write.guards.empty() && write.value && !write.assignment->isCompound()) {
                 side.rhs = &value;
@@ -324,7 +356,7 @@ struct ResetGraph {
         collectAssignments(body, writes);
         for (const auto& write : writes)
             if (write.target && write.value)
-                driver(reference(*write.target), *write.value, write.guards);
+                driver(reference(*write.target), *write.value, write.guards, write.target->type);
     }
 
     void scope(const Scope& scope) {
@@ -334,10 +366,9 @@ struct ResetGraph {
                     if (!connection || connection->port.kind != SymbolKind::Port)
                         continue;
                     const auto& port = connection->port.as<PortSymbol>();
-                    if (port.direction == ArgumentDirection::In && port.internalSymbol &&
-                        port.getType().getBitWidth() == 1)
+                    if (port.direction == ArgumentDirection::In && port.internalSymbol)
                         if (auto* value = connection->getExpression())
-                            driver(port.internalSymbol->getHierarchicalPath(), *value);
+                            driver(port.internalSymbol->getHierarchicalPath(), *value, {}, &port.getType());
                 }
                 this->scope(child->body);
             } else if (const auto* gen = member.as_if<GenerateBlockSymbol>()) {
@@ -349,11 +380,11 @@ struct ResetGraph {
                         this->scope(*block);
             } else if (const auto* net = member.as_if<NetSymbol>()) {
                 if (const auto* value = net->getInitializer())
-                    driver(net->getHierarchicalPath(), *value);
+                    driver(net->getHierarchicalPath(), *value, {}, &net->getType());
             } else if (const auto* stmt = member.as_if<ContinuousAssignSymbol>()) {
                 const auto* assign = stmt->getAssignment().as_if<AssignmentExpression>();
                 if (assign)
-                    driver(reference(assign->left()), assign->right());
+                    driver(reference(assign->left()), assign->right(), {}, assign->left().type);
             } else if (const auto* block = member.as_if<ProceduralBlockSymbol>()) {
                 const auto* body = &block->getBody();
                 if (const auto* timed = body->as_if<TimedStatement>()) {
@@ -433,7 +464,8 @@ struct ResetGraph {
         for (const auto& node : nodes) {
             auto use = uses.find(node.get());
             if (use != uses.end() && use->second.asyncHigh) {
-                const auto& guard = use->second;
+                auto& guard = use->second;
+                std::sort(guard.resetBits.begin(), guard.resetBits.end());
                 const bool asserted = *guard.asyncHigh;
                 // A flop omitted from its block's reset branch only holds.
                 if (guard.sides[asserted == guard.test.high].writes)
@@ -451,6 +483,33 @@ struct ResetGraph {
         if (it == flops.end() && path.ends_with(']'))
             it = flops.find(path.substr(0, path.rfind('[')));
         return it == flops.end() ? nullptr : it->second;
+    }
+
+    // A nonstandard event name can also be an outer asynchronous
+    // guard. Keep any independent use through combinational logic.
+    bool guardOnly(const FFNode* src, const FFNode* dst) const {
+        const auto it = uses.find(dst);
+        if (it == uses.end() || !it->second.asyncHigh || flop(root(it->second.test).path) != src)
+            return false;
+        Paths pending = it->second.controls;
+        pending.insert(pending.end(), it->second.data.begin(), it->second.data.end());
+        std::unordered_set<std::string> seen;
+        while (!pending.empty()) {
+            auto path = root({pending.back()}).path;
+            pending.pop_back();
+            if (!seen.insert(path).second)
+                continue;
+            if (const auto* ff = flop(path)) {
+                if (ff == src)
+                    return false;
+                continue;
+            }
+            if (const auto d = drivers.find(path); d != drivers.end()) {
+                pending.insert(pending.end(), d->second.inputs.begin(), d->second.inputs.end());
+                pending.insert(pending.end(), d->second.selects.begin(), d->second.selects.end());
+            }
+        }
+        return true;
     }
 
     std::optional<bool> constant(const Level& pin) const {
@@ -542,7 +601,7 @@ Chain releaseChain(const ResetGraph& graph, const Level& pin, const FFNode* stag
             break;
         const auto& assertion = use.sides[test.high == reset.high];
         const auto& capture = use.sides[test.high != reset.high];
-        if (assertion.writes != 1 || assertion.constant != pin.high || capture.writes != 1)
+        if (!use.resetBits.empty() || assertion.writes != 1 || assertion.constant != pin.high || capture.writes != 1)
             break;
         chain.stages.push_back(stage);
         if (stage->width > 1) {
@@ -819,6 +878,28 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
     usage(graph, nodes, stages, reports);
 }
 
+// Split only at reset coverage boundaries. FFs without a partial write
+// take a single interval, regardless of register width.
+void resetSlices(const ResetGraph& graph, const FFNode* ff, int lo, int hi, auto&& visit) {
+    const auto use = graph.uses.find(ff);
+    if (use == graph.uses.end() || use->second.resetBits.empty()) {
+        visit(lo, hi, graph.pins.contains(ff));
+        return;
+    }
+    for (auto [start, end] : use->second.resetBits) {
+        if (start >= hi)
+            break;
+        if (start > lo)
+            visit(lo, start, false);
+        lo = std::max(lo, start);
+        if (end > lo)
+            visit(lo, std::min(end, hi), true);
+        lo = std::max(lo, end);
+    }
+    if (lo < hi)
+        visit(lo, hi, false);
+}
+
 void crossings(const ResetGraph& graph, const std::vector<FFEdge>& edges, std::vector<CrossingReport>& reports,
                StructuralSummary& summary) {
     for (const auto& edge : edges) {
@@ -830,23 +911,42 @@ void crossings(const ResetGraph& graph, const std::vector<FFEdge>& edges, std::v
         const auto to = graph.pins.find(dst);
         if (from == graph.pins.end() || graph.constant(from->second))
             continue;
-        if (to != graph.pins.end() && (to->second == from->second || graph.constant(to->second) == to->second.high))
+        if (edge.control_only && graph.guardOnly(src, dst))
             continue;
-        const auto dest = to != graph.pins.end() && !graph.constant(to->second) ? label(to->second) : "none";
-        ++summary.rdc_edges[{label(from->second), dest}];
-        std::string routes;
-        for (const auto& route : edge.bit_routes)
-            routes += " " + bits(route.src_lo, route.src_hi) + " -> " + bits(route.dst_lo, route.dst_hi) +
-                      (route.control ? " control" : " data");
-        if (routes.empty())
-            routes = edge.control_only ? " control" : " data";
-        auto& hit = report(reports, "Rdc_crossing", src->hier_path, *dst, src->domain,
-                           "Same-clock" + routes + " path with asynchronous resets " + label(from->second) + " -> " +
-                               dest + ". Source assertion can change the sampled value.",
-                           "Check reset sequencing and isolation while the receiver is active.");
-        hit.path = {from->second.path, src->hier_path, dst->hier_path};
-        if (to != graph.pins.end())
-            hit.path.push_back(to->second.path);
+        const auto fixed = to == graph.pins.end() ? std::optional<bool>{} : graph.constant(to->second);
+        const bool protectedPin = to != graph.pins.end() && (to->second == from->second || fixed == to->second.high);
+        std::string routes[2];
+        for (const auto& route : edge.bit_routes) {
+            const auto offset = route.dst_lo - route.src_lo;
+            resetSlices(graph, src, route.src_lo, route.src_hi, [&](int lo, int hi, bool active) {
+                if (!active)
+                    return;
+                auto record = [&](int left, int right, bool reset) {
+                    if (reset && protectedPin)
+                        return;
+                    routes[reset && !fixed] +=
+                        " " + bits(route.positional ? left - offset : lo, route.positional ? right - offset : hi) +
+                        " -> " + bits(left, right) + (route.control ? " control" : " data");
+                };
+                resetSlices(graph, dst, route.positional ? lo + offset : route.dst_lo,
+                            route.positional ? hi + offset : route.dst_hi, record);
+            });
+        }
+        if (edge.bit_routes.empty() && !protectedPin)
+            routes[to != graph.pins.end() && !fixed] = edge.control_only ? " control" : " data";
+        for (bool reset : {false, true}) {
+            if (routes[reset].empty())
+                continue;
+            const auto dest = reset ? label(to->second) : "none";
+            ++summary.rdc_edges[{label(from->second), dest}];
+            auto& hit = report(reports, "Rdc_crossing", src->hier_path, *dst, src->domain,
+                               "Same-clock" + routes[reset] + " path with asynchronous resets " + label(from->second) +
+                                   " -> " + dest + ". Source assertion can change the sampled value.",
+                               "Check reset sequencing and isolation while the receiver is active.");
+            hit.path = {from->second.path, src->hier_path, dst->hier_path};
+            if (reset)
+                hit.path.push_back(to->second.path);
+        }
     }
 }
 

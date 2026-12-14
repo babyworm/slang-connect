@@ -200,7 +200,7 @@ from source (sections 2-3) or use the Docker image. The Docker image supplies it
 runtime environment.
 
 ```bash
-TAG=v0.5.0  # replace with the desired tag
+TAG=v0.5.1  # replace with the desired tag
 ARCH=linux-x86_64  # or macos-arm64
 
 # The checksum manifest lists both archive formats, so download both.
@@ -226,7 +226,7 @@ Each tagged release also publishes an image to GHCR via the
 ```bash
 docker pull ghcr.io/babyworm/svlens:latest
 # or pin a version
-docker pull ghcr.io/babyworm/svlens:0.5.0
+docker pull ghcr.io/babyworm/svlens:0.5.1
 
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work \
   ghcr.io/babyworm/svlens:latest conn -f rtl/filelist.f --top soc_top

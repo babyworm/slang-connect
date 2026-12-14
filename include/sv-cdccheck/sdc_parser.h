@@ -17,6 +17,8 @@ struct SdcClockDef {
     std::string target;          // extracted from [get_ports sys_clk]
     std::string target_kind;     // "ports", "pins", "nets", or "" for a virtual clock
     size_t line = 0;             // 1-based line of the command in the SDC file
+    std::string sgdc_domain;
+    std::optional<std::pair<double, double>> sgdc_edges;
 };
 
 /// Parsed SDC generated clock: create_generated_clock
@@ -30,6 +32,7 @@ struct SdcGeneratedClockDef {
     // Fields below follow the positional ones so brace initialization stays stable.
     std::string target_kind; // "ports", "pins", "nets", or ""
     size_t line = 0;         // 1-based line of the command in the SDC file
+    std::string source_kind; // clocks have a distinct namespace from ports, pins and nets
 };
 
 /// Parsed SDC clock group: set_clock_groups
@@ -71,6 +74,7 @@ struct SdcConstraints {
     std::vector<SdcFalsePath> false_paths;
     std::vector<SdcMaxDelay> max_delays;
     size_t skipped_clock_groups = 0; // unsupported set_clock_groups commands, not partial groups
+    bool sgdc = false;
     size_t skipped_max_delays = 0;   // malformed or non-clock-pair set_max_delay commands
 };
 
@@ -87,6 +91,7 @@ class SdcParser {
 public:
     /// Parse an SDC file and return extracted constraints
     static SdcConstraints parse(const std::filesystem::path& sdc_path);
+    static SdcConstraints parseSgdc(const std::filesystem::path& path, const std::string& top);
 
 private:
     /// Join backslash-continued lines, strip comments and a UTF-8 BOM, and

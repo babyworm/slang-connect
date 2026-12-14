@@ -1917,16 +1917,12 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                 }
             }
 
-            // 3) Only fall back to a global source name when no scoped net
-            // or exact inferred origin exists. A child `clk_i` can be wired
-            // to a different parent clock even when the top has a `clk_i`.
-            // A qualified auto-detected origin belongs to one instance;
-            // matching its leaf globally merges unrelated data clocks.
-            if (!domain) {
+            // 3) Only a top-level event can use an unqualified port origin.
+            // An SDC name can also be the name of an unrelated RTL input.
+            if (!domain && inst_path.find('.') == std::string::npos &&
+                sens.clock_path == inst_path + "." + sens.clock_name) {
                 for (auto& src : clock_db.sources) {
-                    const bool scoped_auto = src->type == ClockSource::Type::AutoDetected &&
-                                             src->origin_signal.find('.') != std::string::npos;
-                    if (src->origin_signal == sens.clock_name || (!scoped_auto && src->name == sens.clock_name)) {
+                    if (src->origin_signal == sens.clock_name) {
                         domain = clock_db.findOrCreateDomain(src.get(), sens.clock_edge);
                         break;
                     }
@@ -2053,6 +2049,11 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                         auto& type = varSymbol->getType();
                         if (type.isIntegral()) {
                             ff->width = static_cast<int>(type.getBitWidth());
+                        } else if (type.isUnpackedArray() && type.hasFixedRange() &&
+                                   type.getArrayElementType()->isIntegral()) {
+                            const auto bits = type.getBitstreamWidth();
+                            if (bits <= std::numeric_limits<int>::max())
+                                ff->storage_bits = static_cast<int>(bits);
                         }
                     }
                     const auto& var_infos = infos_by_var[var_name];
@@ -2194,8 +2195,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                             std::string clk_sig = extractSignalName(*expr);
                             if (!clk_sig.empty()) {
                                 for (auto& src : clock_db.sources) {
-                                    if (src->origin_signal == clk_sig ||
-                                        src->name == clk_sig) {
+                                    if (src->origin_signal == clk_sig) {
                                         domain = clock_db.findOrCreateDomain(
                                             src.get(), Edge::Posedge);
                                         break;

@@ -45,13 +45,16 @@ struct Stage {
 };
 
 struct SourceGroup {
-    std::map<int, std::vector<std::pair<size_t, bool>>> events;
+    // A source bit can feed distinct first-stage lanes in one packed register.
+    // Count a lane only once even if its second stage copies it twice.
+    using Lane = std::pair<size_t, int>; // crossing and first-stage offset relative to source
+    std::map<int, std::vector<std::pair<Lane, bool>>> events;
     std::set<size_t> indices;
 
-    void record(size_t index, Bits range) {
+    void record(size_t index, Bits range, int offset = 0) {
         indices.insert(index);
-        events[range.lo].emplace_back(index, true);
-        events[range.hi].emplace_back(index, false);
+        events[range.lo].emplace_back(Lane{index, offset}, true);
+        events[range.hi].emplace_back(Lane{index, offset}, false);
     }
 };
 
@@ -117,35 +120,40 @@ void SyncVerifier::detectBitReconvergence() {
                 unknown(i);
             continue;
         }
-        const auto* second = findNextFF(first);
-        const auto* capture = second ? findEdge(first->hier_path, second->hier_path) : nullptr;
-        if (!capture || capture->bit_routes.empty()) {
+        const auto out = edges_from_.find(first);
+        if (out == edges_from_.end()) {
             unknown(i);
             continue;
         }
         const auto count = stages.size();
-        for (const auto& input : edge->bit_routes) {
-            if (input.control)
+        for (const auto* capture : out->second) {
+            if (!isSyncCopy(*capture))
                 continue;
-            for (const auto& copy : capture->bit_routes) {
-                const auto bits = project({input.dst_lo, input.dst_hi}, copy);
-                if (copy.control || bits.lo >= bits.hi)
+            const auto* second = capture->dest;
+            for (const auto& input : edge->bit_routes) {
+                if (input.control)
                     continue;
-                stages.push_back({second, bits, i, 2});
-                if (edge->has_comb_logic)
-                    continue;
-                // A wider first stage may have bits that never reach the
-                // second. Count only the lanes that the chain captures.
-                Bits middle{std::max(input.dst_lo, copy.src_lo), std::min(input.dst_hi, copy.src_hi)};
-                Bits source{input.src_lo, input.src_hi};
-                if (input.positional) {
-                    source.lo += middle.lo - input.dst_lo;
-                    source.hi -= input.dst_hi - middle.hi;
+                for (const auto& copy : capture->bit_routes) {
+                    const auto bits = project({input.dst_lo, input.dst_hi}, copy);
+                    if (copy.control || bits.lo >= bits.hi)
+                        continue;
+                    stages.push_back({second, bits, i, 2});
+                    if (edge->has_comb_logic)
+                        continue;
+                    // A wider first stage may have bits that never reach the
+                    // second. Count only the lanes that the chain captures.
+                    Bits middle{std::max(input.dst_lo, copy.src_lo), std::min(input.dst_hi, copy.src_hi)};
+                    Bits source{input.src_lo, input.src_hi};
+                    if (input.positional) {
+                        source.lo += middle.lo - input.dst_lo;
+                        source.hi -= input.dst_hi - middle.hi;
+                    }
+                    groups[{edge->source, c.dest_domain}].record(i, source,
+                                                                 input.positional ? input.dst_lo - input.src_lo : 0);
+                    if (edge->source->width > 1)
+                        c.rationale += " " + c.source_signal + source.label() + " -> " + c.dest_signal +
+                                       middle.label() + " -> " + second->hier_path + bits.label() + ".";
                 }
-                groups[{edge->source, c.dest_domain}].record(i, source);
-                if (edge->source->width > 1)
-                    c.rationale += " " + c.source_signal + source.label() + " -> " + c.dest_signal + middle.label() +
-                                   " -> " + second->hier_path + bits.label() + ".";
             }
         }
         if (stages.size() == count)
@@ -167,21 +175,22 @@ void SyncVerifier::detectBitReconvergence() {
     for (const auto& [key, group] : groups) {
         const auto* source = key.first;
         const auto& [events, indices] = group;
-        std::map<size_t, int> active;
+        std::map<SourceGroup::Lane, int> active;
         std::set<size_t> duplicated;
         int width = 0;
         for (auto it = events.begin(); it != events.end() && std::next(it) != events.end(); ++it) {
-            for (auto [index, start] : it->second) {
-                active[index] += start ? 1 : -1;
-                if (active[index] == 0)
-                    active.erase(index);
+            for (auto [lane, start] : it->second) {
+                active[lane] += start ? 1 : -1;
+                if (active[lane] == 0)
+                    active.erase(lane);
             }
             Bits bits{it->first, std::next(it)->first};
             if (!active.empty())
                 width += bits.hi - bits.lo;
             if (active.size() < 2)
                 continue;
-            for (auto [index, count] : active) {
+            for (const auto& [lane, count] : active) {
+                const auto index = lane.first;
                 if (!duplicated.insert(index).second)
                     continue;
                 auto& c = crossings_[index];
@@ -238,10 +247,6 @@ void SyncVerifier::detectBitReconvergence() {
         }
     };
 
-    std::unordered_map<const FFNode*, std::vector<const OutputRoute*>> outputs;
-    if (output_routes_)
-        for (const auto& route : *output_routes_)
-            outputs[route.source].push_back(&route);
     std::unordered_map<const FFNode*, Arrivals> arrivals;
     std::map<std::pair<const ClockDomain*, std::string>, Arrivals> ports;
     std::vector<bool> controls(crossings_.size());
@@ -265,7 +270,7 @@ void SyncVerifier::detectBitReconvergence() {
                 },
                 [&](Arrival a, Arrival b, Bits overlap) { reportJoin(a, b, sink, overlap); });
         };
-        if (auto port = outputs.find(ff); port != outputs.end()) {
+        if (auto port = outputs_.find(ff); port != outputs_.end()) {
             for (const auto* route : port->second) {
                 follow(ports[{ff->domain, route->port}], route->bits, route->port, route->operation, nullptr);
             }

@@ -6,6 +6,7 @@
 #include <regex>
 #include <string_view>
 #include <utility>
+#include <unordered_set>
 
 namespace sv_cdccheck {
 
@@ -20,11 +21,11 @@ std::string selectorKind(const std::string& token) {
     return {};
 }
 
-std::optional<double> parsePositiveNumber(const std::string& text) {
+std::optional<double> parsePositiveNumber(const std::string& text, bool allowZero = false) {
     try {
         size_t parsed = 0;
         const double value = std::stod(text, &parsed);
-        if (parsed != text.size() || !std::isfinite(value) || value <= 0)
+        if (parsed != text.size() || !std::isfinite(value) || value < 0 || (!allowZero && value == 0))
             return std::nullopt;
         return value;
     } catch (const std::exception&) {
@@ -109,6 +110,160 @@ SdcConstraints SdcParser::parse(const std::filesystem::path& sdc_path) {
     }
     std::stable_sort(result.warnings.begin(), result.warnings.end(),
                      [](const SdcDiagnostic& a, const SdcDiagnostic& b) { return a.line < b.line; });
+    return result;
+}
+
+SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std::string& top) {
+    SdcConstraints result;
+    result.sgdc = true;
+    std::ifstream file(path, std::ios::binary);
+    std::ostringstream text;
+    if (!file.is_open()) {
+        result.error = "cannot open file";
+        return result;
+    }
+    text << file.rdbuf();
+    if (file.bad()) {
+        result.error = "cannot read file";
+        return result;
+    }
+
+    // Only an explicit domain can group distinct physical clocks. Never
+    // turn a partially parsed clock declaration into a CDC exemption.
+    std::unordered_set<std::string> targets, tags, names;
+    std::vector<size_t> groupLines;
+    auto unquote = [](const std::string& word) {
+        return word.size() >= 2 && word.front() == '"' && word.back() == '"' ? word.substr(1, word.size() - 2) : word;
+    };
+    static const std::regex literal(R"([a-zA-Z_][a-zA-Z_0-9$]*(\[[0-9]+\])*(\.[a-zA-Z_][a-zA-Z_0-9$]*(\[[0-9]+\])*)*)");
+    for (const auto& [line, cmd] : splitCommands(text.str())) {
+        const auto words = tokenize(cmd);
+        if (words.empty())
+            continue;
+        auto fail = [&](const std::string& what) { result.error = "line " + std::to_string(line) + ": " + what; };
+        if (words[0] == "current_design") {
+            if (words.size() != 2 || unquote(words[1]) != top) {
+                fail("current_design must match --top " + top);
+                break;
+            }
+            continue;
+        }
+        if (words[0] == "sg_clock_group") {
+            SdcClockGroup group{SdcClockGroup::Type::Asynchronous};
+            group.groups.resize(2);
+            bool async = false;
+            for (size_t i = 1; i < words.size(); ++i) {
+                const auto& option = words[i];
+                if (option == "-asynchronous" && !async) {
+                    async = true;
+                    continue;
+                }
+                if ((option != "-group1" && option != "-group2") || i + 1 == words.size()) {
+                    fail("expected sg_clock_group [-asynchronous] -group1 tags -group2 tags");
+                    break;
+                }
+                auto& side = group.groups[option == "-group1" ? 0 : 1];
+                bool generated = false;
+                const auto value = unquote(words[++i]);
+                auto list = parseClockGroupNames(value, generated);
+                if (!side.empty() || !list || value.starts_with('[')) {
+                    fail("invalid or repeated " + option);
+                    break;
+                }
+                side = std::move(*list);
+            }
+            if (!result.error.empty())
+                break;
+            if (group.groups[0].empty() || group.groups[1].empty()) {
+                fail("sg_clock_group needs two nonempty groups");
+                break;
+            }
+            groupLines.push_back(line);
+            result.clock_groups.push_back(std::move(group));
+            continue;
+        }
+        if (words[0] != "clock") {
+            result.warnings.push_back({line, "unsupported SGDC command '" + words[0] + "' ignored"});
+            continue;
+        }
+        SdcClockDef def;
+        std::string tag;
+        def.line = line;
+        for (size_t i = 1; i < words.size(); i += 2) {
+            const auto& option = words[i];
+            if (i + 1 == words.size()) {
+                fail("missing value for " + option);
+                break;
+            }
+            const auto value = unquote(words[i + 1]);
+            if (option == "-name" && def.name.empty()) {
+                def.name = value;
+                std::replace(def.name.begin(), def.name.end(), '/', '.');
+                if (def.name.starts_with(top + "."))
+                    def.name.erase(0, top.size() + 1);
+                if (!std::regex_match(def.name, literal))
+                    fail("expected a literal clock signal");
+            } else if (option == "-tag" && tag.empty() && std::regex_match(value, literal)) {
+                tag = value;
+            } else if (option == "-domain" && def.sgdc_domain.empty() && std::regex_match(value, literal)) {
+                def.sgdc_domain = value;
+            } else if (option == "-edge" && !def.sgdc_edges && value.starts_with('{') && value.ends_with('}')) {
+                std::istringstream pair(value.substr(1, value.size() - 2));
+                std::string rise, fall, extra;
+                pair >> rise >> fall;
+                auto first = parsePositiveNumber(unquote(rise), true);
+                auto second = parsePositiveNumber(unquote(fall));
+                if (!first || !second || *first >= *second || pair >> extra)
+                    fail("expected -edge {rise fall} with 0 <= rise < fall");
+                else
+                    def.sgdc_edges.emplace(*first, *second);
+            } else if (option == "-period" && !def.period) {
+                def.period = parsePositiveNumber(value);
+                if (!def.period)
+                    fail("clock period must be finite and positive");
+            } else {
+                fail("invalid, unsupported or repeated clock option " + option);
+            }
+            if (!result.error.empty())
+                break;
+        }
+        if (!result.error.empty())
+            break;
+        if (def.name.empty() || !targets.insert(def.name).second) {
+            fail("missing or duplicate clock -name " + def.name);
+            break;
+        }
+        if (def.period && def.sgdc_edges && def.sgdc_edges->second >= *def.period) {
+            fail("falling edge must precede the next period");
+            break;
+        }
+        def.target = def.name;
+        def.target_kind = def.name.find('.') == std::string::npos ? "ports" : "pins";
+        if (!tag.empty()) {
+            tags.insert(tag);
+            def.name = tag;
+        }
+        if (!names.insert(def.name).second) {
+            fail("duplicate clock name or tag " + def.name);
+            break;
+        }
+        result.clocks.push_back(std::move(def));
+    }
+    // Declarations may follow their groups. An invalid pair must never
+    // silently fall back to a common -domain and hide a crossing.
+    for (size_t i = 0; result.error.empty() && i < result.clock_groups.size(); ++i) {
+        std::unordered_set<std::string> seen;
+        for (const auto& side : result.clock_groups[i].groups) {
+            for (const auto& tag : side) {
+                if (!tags.contains(tag) || !seen.insert(tag).second) {
+                    result.error = "line " + std::to_string(groupLines[i]) + ": unknown or repeated clock tag " + tag;
+                    return result;
+                }
+            }
+        }
+    }
+    if (result.error.empty() && result.clocks.empty())
+        result.error = "no SGDC clock declarations";
     return result;
 }
 
@@ -265,28 +420,38 @@ SdcClockDef SdcParser::parseCreateClock(const std::vector<std::string>& tokens, 
 SdcGeneratedClockDef SdcParser::parseGeneratedClock(const std::vector<std::string>& tokens,
                                                     std::vector<std::string>& problems) {
     SdcGeneratedClockDef def;
+    bool invalid = false;
     for (size_t i = 1; i < tokens.size(); i++) {
         if (tokens[i] == "-name" && i + 1 < tokens.size()) {
             def.name = tokens[++i];
         } else if (tokens[i] == "-source" && i + 1 < tokens.size()) {
-            def.source_clock = extractTarget(tokens[++i]);
+            const auto& source = tokens[++i];
+            def.source_kind = source.starts_with("[get_clocks ") ? "clocks" : selectorKind(source);
+            def.source_clock = extractTarget(source);
         } else if ((tokens[i] == "-divide_by" || tokens[i] == "-multiply_by") && i + 1 < tokens.size()) {
             const std::string option = tokens[i];
             const auto& value = tokens[++i];
             if (const auto ratio = parsePositiveInt(value))
                 (option == "-divide_by" ? def.divide_by : def.multiply_by) = *ratio;
-            else
+            else {
+                invalid = true;
                 problems.push_back("create_generated_clock " + option + " '" + value + "' is not a positive integer");
+            }
         } else if (tokens[i] == "-invert") {
             def.invert = true;
-        } else if (tokens[i] == "-master_clock" || tokens[i] == "-edges" || tokens[i] == "-edge_shift" ||
-                   tokens[i] == "-duty_cycle" || tokens[i] == "-comment") {
+        } else if (tokens[i] == "-edges" || tokens[i] == "-edge_shift" || tokens[i] == "-master_clock") {
+            invalid = true;
+            problems.push_back("unsupported create_generated_clock " + tokens[i] + ", master and period unresolved");
+            ++i;
+        } else if (tokens[i] == "-duty_cycle" || tokens[i] == "-comment") {
             ++i; // value not used by CDC analysis
         } else if (tokens[i].starts_with("[get_")) {
             def.target_kind = selectorKind(tokens[i]);
             def.target = extractTarget(tokens[i]);
         }
     }
+    if (invalid)
+        def.divide_by = 0;
     if (def.name.empty())
         def.name = def.target;
     if (def.name.empty())

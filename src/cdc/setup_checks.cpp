@@ -117,7 +117,7 @@ struct Setup {
                     note("Setup_constraint", md.from, md.to, "No directed FF crossing matches this max delay.");
             }
             for (const auto& warn : sdc.warnings)
-                note("Setup_constraint", "SDC", std::to_string(warn.line), warn.message);
+                note("Setup_constraint", sdc.sgdc ? "SGDC" : "SDC", std::to_string(warn.line), warn.message);
         }
         if (inputs.clockYaml) {
             const auto& yaml = inputs.clockYaml->getConfig();
@@ -169,7 +169,8 @@ void checkSetup(slang::ast::Compilation& compilation, const CdcInputs& inputs, c
                                "No FF clock or master matches this YAML output.");
     }
     for (const auto& target : unresolvedTargets)
-        setup.note("Setup_port", "SDC", std::to_string(target.line), target.message);
+        setup.note("Setup_port", inputs.sdc && inputs.sdc->sgdc ? "SGDC" : "SDC", std::to_string(target.line),
+                   target.message);
     if (skippedGroups)
         setup.note("Setup_constraint", "SDC", "clock groups",
                    std::to_string(skippedGroups) + " unresolved or overlapping clock groups.");

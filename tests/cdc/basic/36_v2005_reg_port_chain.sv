@@ -9,8 +9,8 @@
 // via a 2-FF synchronizer. Both domains use direct reg-on-port
 // declarations.
 //
-// Expected (after fix): 0 violations, 0 cautions, 1 INFO (rgray ->
-//                       wq2_rgray via 2-FF sync), 1 crossing.
+// The 2-FF chain is recognized, but its first stage wq1_rgray is
+// exposed on a top-level port. Expect one Ac_cdc05 CAUTION.
 //
 // Pre-fix svlens behaviour: 0 crossings -- the connectivity tracker
 // chases `assign port = ff` and `always_comb wire = port` but does

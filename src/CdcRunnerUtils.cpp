@@ -394,7 +394,8 @@ bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs) {
     for (const auto& name : opts.userSyncCells)
         inputs.safeSyncCells.insert(name);
 
-    if (!rejectDirectoryInput("--cdc-config", opts.cdcConfigFile) || !rejectDirectoryInput("--sdc", opts.sdcFile) ||
+    if (!rejectDirectoryInput("--cdc-config", opts.cdcConfigFile) ||
+        !rejectDirectoryInput(opts.sgdc ? "--sgdc" : "--sdc", opts.sdcFile) ||
         !rejectDirectoryInput("--clock-yaml", opts.clockYamlFile) || !rejectDirectoryInput("--waiver", opts.waiverFile))
         return false;
 
@@ -423,9 +424,11 @@ bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs) {
     inputs.safeSyncCells.insert(syncCells.begin(), syncCells.end());
 
     if (!opts.sdcFile.empty()) {
-        auto sdc = sv_cdccheck::SdcParser::parse(opts.sdcFile);
+        auto sdc = opts.sgdc ? sv_cdccheck::SdcParser::parseSgdc(opts.sdcFile, opts.topModule)
+                             : sv_cdccheck::SdcParser::parse(opts.sdcFile);
         if (!sdc.error.empty()) {
-            std::cerr << "svlens cdc: error: --sdc '" << opts.sdcFile << "': " << sdc.error << "\n";
+            std::cerr << "svlens cdc: error: " << (opts.sgdc ? "--sgdc" : "--sdc") << " '" << opts.sdcFile
+                      << "': " << sdc.error << "\n";
             return false;
         }
         // Without SDC, clocks are inferred from the design as usual.
@@ -505,7 +508,7 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     if (inputs.sdc) {
         const auto& sdc = *inputs.sdc;
         if (opts.verbose)
-            std::cout << "  Loading SDC: " << opts.sdcFile << "\n";
+            std::cout << (opts.sgdc ? "  Loading SGDC: " : "  Loading SDC: ") << opts.sdcFile << "\n";
         for (const auto& warning : sdc.warnings)
             std::cerr << "svlens cdc: warning: " << opts.sdcFile << ":" << warning.line << ": " << warning.message
                       << "\n";
@@ -585,10 +588,10 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     std::vector<sv_cdccheck::CrossingReport> boundaries;
     std::vector<sv_cdccheck::OutputRoute> outputRoutes;
     sv_cdccheck::AnalysisResult result;
-    if (opts.extendedChecks)
-        connectivity.analyzeExtended(boundaries, outputRoutes, result.structural.emplace().ports);
-    else
-        connectivity.analyze();
+    // The synchronizer verifier needs exact lanes and observable first-stage
+    // taps even when the extra boundary diagnostics are disabled.
+    connectivity.analyzeWithRoutes(outputRoutes, opts.extendedChecks ? &boundaries : nullptr,
+                                   opts.extendedChecks ? &result.structural.emplace().ports : nullptr, &clockDb);
 
     if (opts.verbose)
         std::cout << "  FF-to-FF edges: " << connectivity.getEdges().size() << "\n";

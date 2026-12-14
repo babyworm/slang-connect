@@ -41,6 +41,23 @@ counts paths before waivers and gated-data filtering.
 
 ## Evidence and limits
 
+* Both modes check whether the next synchronizer stage samples the
+  captured bits. A disjoint lane cannot establish a second stage. An
+  exposed first-stage output warrants `Ac_cdc05` review even if another
+  path reaches a second stage. Extended checks also look for duplicate
+  first captures in separate lanes of a packed register.
+* A copy of the captured data cannot synchronize an asynchronous enable,
+  address or mux selector. This also applies when one register supplies
+  both data and control. A runtime-indexed write cannot serve as either
+  stage of a two-flop synchronizer. A proven bit-for-bit copy in a bounded
+  loop can still count as a stage.
+* Fixed-size arrays of integral elements use the full storage width for
+  bit tracking. A dynamic read may select several rows while the receiving
+  bit remains known. FIFO pointer synchronization alone cannot establish
+  that the data is stable at capture.
+* Signed child outputs replicate the sign bit on extension. Unsigned
+  extension contributes no FF dependency in the padded bits. Simple
+  constant bit masks up to 4,096 bits can exclude inactive inputs.
 * Plain copies carry packed offsets from the least significant bit through
   slices, fields, concatenations and ports. Simple vector port endpoints use
   declared indices. Arithmetic, reductions, dynamic selects, unknown indices

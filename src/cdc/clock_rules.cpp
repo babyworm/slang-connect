@@ -1,17 +1,21 @@
 #include "clock_rules.h"
+#include "slice_writers.h"
 #include "sv-cdccheck/ast_utils.h"
 
 #include "slang/ast/ASTVisitor.h"
 #include "slang/ast/Compilation.h"
 #include "slang/ast/EvalContext.h"
 #include "slang/ast/expressions/OperatorExpressions.h"
+#include "slang/ast/expressions/SelectExpressions.h"
 #include "slang/ast/statements/ConditionalStatements.h"
 #include "slang/ast/statements/MiscStatements.h"
 #include "slang/ast/symbols/MemberSymbols.h"
 #include "slang/ast/symbols/PortSymbols.h"
 #include "slang/ast/symbols/VariableSymbols.h"
+#include "slang/ast/types/AllTypes.h"
 
 #include <algorithm>
+#include <charconv>
 #include <map>
 #include <set>
 
@@ -44,6 +48,7 @@ struct ClockRules {
     std::unordered_map<std::string, const Expression*> data;
     std::unordered_map<std::string, std::optional<bool>> levels;
     std::unordered_map<std::string, Driver> drivers;
+    std::unordered_map<std::string, const Type*> packed;
     std::unordered_set<std::string> simplified, syncCells;
     std::unordered_map<std::string, const FFNode*> flops;
     std::unordered_map<const FFNode*, std::vector<const FFEdge*>> inputs;
@@ -57,14 +62,33 @@ struct ClockRules {
             drivers[name] = {}; // never prove a gate through conflicting drivers
     }
 
+    static const Expression* oneBit(const Expression& expr) {
+        const auto& value = expr.unwrapImplicitConversions();
+        if (!value.type || !expr.type || value.type->getBitWidth() != 1 || expr.type->getBitWidth() != 1 ||
+            value.type->isFourState() != expr.type->isFourState())
+            return nullptr;
+        return &value;
+    }
+
     void write(const std::string& name, const Expression& e, const Expression* latch = nullptr) {
-        if (!e.type || e.type->getBitWidth() != 1)
+        if (name.empty() || !e.type || !e.type->isIntegral())
             return;
-        const auto* value = &e.unwrapImplicitConversions();
+        if (e.type->getBitWidth() != 1) {
+            if (checkClockMux && !latch)
+                add(name, {"", &e});
+            return;
+        }
+        const auto* value = oneBit(e);
+        if (!value)
+            return add(name, {"", &e, latch});
         while (const auto* mux = value->as_if<ConditionalExpression>()) {
             if (!mux->knownSide())
                 break;
-            value = &mux->knownSide()->unwrapImplicitConversions();
+            value = oneBit(*mux->knownSide());
+            if (!value)
+                return add(name, {"", &e, latch});
+            if (!latch)
+                simplified.insert(name);
         }
         if (const auto* mux = value->as_if<ConditionalExpression>();
             mux && mux->conditions.size() == 1 && !mux->conditions.front().pattern)
@@ -82,7 +106,8 @@ struct ClockRules {
                     if (!conn || !conn->getExpression())
                         continue;
                     const auto* port = conn->port.as_if<PortSymbol>();
-                    if (!port || !port->internalSymbol || port->getType().getBitWidth() != 1)
+                    if (!port || !port->internalSymbol || !port->getType().isIntegral() ||
+                        (!checkClockMux && port->getType().getBitWidth() != 1))
                         continue;
                     const auto inside = port->internalSymbol->getHierarchicalPath();
                     if (port->direction == ArgumentDirection::In)
@@ -96,7 +121,13 @@ struct ClockRules {
                 if (const auto* a = assign.getAssignment().as_if<AssignmentExpression>())
                     write(clockPath(a->left()), a->right());
             },
+            [&](auto&, const VariableSymbol& var) {
+                if (checkClockMux && var.getType().isIntegral() && !var.getType().isScalar())
+                    packed.emplace(var.getHierarchicalPath(), &var.getType());
+            },
             [&](auto&, const NetSymbol& net) {
+                if (checkClockMux && net.getType().isIntegral() && !net.getType().isScalar())
+                    packed.emplace(net.getHierarchicalPath(), &net.getType());
                 if (const auto* e = net.getInitializer())
                     write(net.getHierarchicalPath(), *e);
             },
@@ -141,12 +172,14 @@ struct ClockRules {
         // A constant mode can reach a mux or gate through parent pins.
         // Resolve those only after the complete alias graph is available.
         for (auto& [name, d] : drivers) {
+            if (d.value && d.value->type->getBitWidth() != 1)
+                continue;
             if (d.select) {
                 if (auto sel = level(*d.select)) {
                     if (!*sel)
                         d.value = d.alternate;
                     d.select = d.alternate = nullptr;
-                    if (!d.latch) {
+                    if (!d.latch && oneBit(*d.value)) {
                         d.alias = clockPath(*d.value);
                         if (!d.alias.empty())
                             simplified.insert(name);
@@ -159,9 +192,9 @@ struct ClockRules {
             if (!op || (op->op != BinaryOperator::BinaryAnd && op->op != BinaryOperator::BinaryOr))
                 continue;
             const bool pass = op->op == BinaryOperator::BinaryAnd;
-            if (level(op->left()) == pass)
+            if (level(op->left()) == pass && oneBit(op->right()))
                 d.alias = clockPath(op->right());
-            else if (level(op->right()) == pass)
+            else if (level(op->right()) == pass && oneBit(op->left()))
                 d.alias = clockPath(op->left());
             if (!d.alias.empty())
                 simplified.insert(name);
@@ -212,6 +245,86 @@ struct ClockRules {
 
     using StageCounts = std::unordered_map<std::string, int>;
 
+    // Keep offsets relative to the LSB across ports with different declared
+    // index ranges. Only expand a packed value when a gate reads a lane.
+    std::optional<int> lane(const std::string& name, std::string& base) const {
+        const auto pos = name.rfind(name.ends_with(']') ? '[' : '.');
+        if (pos == std::string::npos)
+            return {};
+        base = name.substr(0, pos);
+        auto type = packed.find(base);
+        if (type == packed.end())
+            return {};
+        if (name[pos] == '.') {
+            if (const auto* bundle = type->second->getCanonicalType().as_if<PackedStructType>()) {
+                for (const auto& field : bundle->membersOfType<FieldSymbol>())
+                    if (field.getType().getBitWidth() == 1 && field.name == name.substr(pos + 1))
+                        return int(field.bitOffset);
+            }
+        } else if (type->second->hasFixedRange()) {
+            const auto range = type->second->getFixedRange();
+            const auto* end = name.data() + name.size() - 1;
+            int index = 0;
+            const auto [ptr, ec] = std::from_chars(name.data() + pos + 1, end, index);
+            if (ec == std::errc{} && ptr == end && range.containsPoint(index) &&
+                range.fullWidth() == type->second->getBitWidth())
+                return range.translateIndex(index);
+        }
+        return {};
+    }
+
+    std::string bitPath(const std::string& base, int bit) const {
+        auto type = packed.find(base);
+        if (type == packed.end())
+            return {};
+        if (const auto* bundle = type->second->getCanonicalType().as_if<PackedStructType>()) {
+            for (const auto& field : bundle->membersOfType<FieldSymbol>())
+                if (field.getType().getBitWidth() == 1 && field.bitOffset == uint64_t(bit))
+                    return base + "." + std::string(field.name);
+        } else if (type->second->hasFixedRange()) {
+            const auto range = type->second->getFixedRange();
+            if (range.fullWidth() == type->second->getBitWidth() && unsigned(bit) < range.width())
+                return base + "[" + std::to_string(range.right + (range.isLittleEndian() ? bit : -bit)) + "]";
+        }
+        return {};
+    }
+
+    // nullopt means the lane is tied off. An empty driver leaves the
+    // provenance unresolved and must still produce a review hint.
+    std::optional<Driver> bitDriver(const Expression& expr, int bit) const {
+        const auto& value = expr.unwrapImplicitConversions();
+        if (!value.type || !value.type->isIntegral() || !value.type->getBitWidth())
+            return Driver{};
+        if (unsigned(bit) >= value.type->getBitWidth()) {
+            if (!value.type->isSigned())
+                return std::nullopt;
+            bit = int(value.type->getBitWidth()) - 1;
+        }
+        if (const auto* constant = value.getConstant(); constant && constant->isInteger() && !constant->hasUnknown())
+            return std::nullopt;
+        if (value.type->getBitWidth() == 1)
+            return Driver{clockPath(value), &value};
+        if (const auto* slice = value.as_if<RangeSelectExpression>()) {
+            const auto& base = slice->value();
+            if (auto indices = selectedIndices(value, base); indices && base.type->isIntegral()) {
+                const auto range = base.type->getFixedRange();
+                if (range.fullWidth() == base.type->getBitWidth())
+                    return bitDriver(base, range.translateIndex(indices->right) + bit);
+            }
+            return Driver{};
+        }
+        const auto parts = positionalOperands(value);
+        for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
+            if (!*it || !(*it)->type)
+                return Driver{};
+            const auto width = int((*it)->type->getBitWidth());
+            if (bit < width)
+                return bitDriver(**it, bit);
+            bit -= width;
+        }
+        return Driver{bitPath(clockPath(value), bit)};
+    }
+
     void enable(const std::string& name, ClockDomain* clock, Path& path, int stages, StageCounts& seen) {
         if (name.empty())
             return;
@@ -221,10 +334,22 @@ struct ClockRules {
             return;
         previous->second = stages;
         auto f = flops.find(name);
-        if (f == flops.end() && name.ends_with("]")) {
-            const auto bit = name.rfind('[');
-            if (bit != std::string::npos)
-                f = flops.find(name.substr(0, bit));
+        const auto* d = driver(name);
+        std::string base;
+        std::optional<Driver> selected;
+        const auto bit = lane(name, base);
+        if (bit && f == flops.end() && !d) {
+            f = flops.find(base);
+            if (const auto* parent = driver(base)) {
+                if (parent->value)
+                    selected = bitDriver(*parent->value, *bit);
+                else
+                    selected = Driver{bitPath(parent->alias, *bit)};
+                if (!selected)
+                    return;
+                if (selected->value || !selected->alias.empty())
+                    d = &*selected;
+            }
         }
         if (f != flops.end() && clock && f->second->domain && f->second->domain->source == clock->source) {
             const auto* ff = f->second;
@@ -235,13 +360,24 @@ struct ClockRules {
                 return;
             path.push_back(name);
             for (const auto* edge : inputs[ff]) {
-                if (!edge->control_only && edge->source)
-                    enable(edge->source->hier_path, clock, path, stages, seen);
+                if (edge->control_only || !edge->source)
+                    continue;
+                const auto& source = edge->source->hier_path;
+                if (!bit || ff->width == 1 || edge->bit_routes.empty()) {
+                    enable(source, clock, path, stages, seen);
+                    continue;
+                }
+                for (const auto& route : edge->bit_routes) {
+                    if (route.control || *bit < route.dst_lo || *bit >= route.dst_hi)
+                        continue;
+                    auto origin = route.positional ? bitPath(source, route.src_lo + *bit - route.dst_lo) : "";
+                    enable(origin.empty() ? source : origin, clock, path, stages, seen);
+                }
             }
             path.pop_back();
             return;
         }
-        if (const auto* d = driver(name); f == flops.end() && d && !d->latch) {
+        if (f == flops.end() && d && !d->latch) {
             path.push_back(name);
             if (!d->alias.empty())
                 enable(d->alias, clock, path, stages, seen);
@@ -390,13 +526,36 @@ struct ClockRules {
         const auto* d = driver(name);
         if (!d || !d->value)
             return ret;
-        const auto& value = *d->value;
         if (d->latch) {
             ret.reason = "A latch directly drives the clock pin.";
             ret.path = {name};
             return ret;
         }
-        const auto* op = d->select ? nullptr : value.as_if<BinaryExpression>();
+        // A final inversion changes the sampling edge but leaves a dynamic
+        // mux or unlatched gate on the clock path. Keep its polarity out
+        // of the transparent alias graph.
+        Driver inverted;
+        while (!d->select) {
+            const auto* unary = d->value->as_if<UnaryExpression>();
+            if (!unary || (unary->op != UnaryOperator::BitwiseNot && unary->op != UnaryOperator::LogicalNot))
+                break;
+            const auto* value = oneBit(unary->operand());
+            if (!value)
+                break;
+            if (auto path = clockPath(*value); !path.empty())
+                return upstream(resolve(path));
+            inverted = {"", value};
+            if (const auto* mux = value->as_if<ConditionalExpression>();
+                mux && mux->conditions.size() == 1 && !mux->conditions.front().pattern) {
+                const Expression* sel = mux->conditions.front().expr;
+                if (const auto fixed = level(*sel))
+                    inverted.value = *fixed ? &mux->left() : &mux->right();
+                else
+                    inverted = {"", &mux->left(), nullptr, sel, &mux->right()};
+            }
+            d = &inverted;
+        }
+        const auto* op = d->select ? nullptr : d->value->as_if<BinaryExpression>();
         const bool isAnd = op && op->op == BinaryOperator::BinaryAnd;
         const bool isOr = op && op->op == BinaryOperator::BinaryOr;
         if (isAnd || isOr) {
@@ -588,6 +747,21 @@ struct ClockRules {
     }
 };
 } // namespace
+
+std::unordered_map<std::string, std::string>
+clock_detail::foldedClockAliases(Compilation& compilation, const ClockDatabase& db,
+                                 const std::unordered_set<std::string>& safeMuxCells) {
+    std::vector<CrossingReport> unused;
+    ClockRules checks{compilation, db, safeMuxCells, 0, false, unused};
+    checks.collect(compilation);
+    std::unordered_map<std::string, std::string> aliases;
+    for (const auto& name : checks.simplified) {
+        const auto* driver = checks.driver(name);
+        if (driver && !driver->alias.empty())
+            aliases.emplace(name, driver->alias);
+    }
+    return aliases;
+}
 
 void appendClockRules(Compilation& compilation, const ClockDatabase& db,
                       const std::vector<std::unique_ptr<FFNode>>& nodes, const std::vector<FFEdge>& edges,

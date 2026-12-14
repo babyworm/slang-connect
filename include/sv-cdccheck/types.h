@@ -44,8 +44,10 @@ struct ClockSource {
     // mux primitive. Populated by ClockTreeAnalyzer::detectUnsafeCombClocks
     // and consumed by the Ac_cdc05 emitter in CdcRunnerUtils.
     bool is_unsafe_comb_clock = false;
-    enum class Declaration { Inferred, Sdc, Yaml };
+    enum class Declaration { Inferred, Sdc, Yaml, Sgdc };
     Declaration declaration = Declaration::Inferred;
+    std::string sgdc_domain;                             // explicit logical group, separate from the physical source
+    std::optional<std::pair<double, double>> sgdc_edges; // rising, falling (ns)
 };
 
 // ─── Clock Net: a hierarchical net carrying a clock ───
@@ -248,6 +250,10 @@ struct FFNode {
     // asynchronous reset loads (at most 64 bits). A gray register matches its
     // counter only when it resets to the gray code of the counter's reset.
     std::optional<uint64_t> reset_value;
+    // Unpacked memory reads use flattened offsets. Keep the storage span
+    // separate from the width of a single sampled value.
+    int storage_bits = 0;
+    int bitSpan() const { return storage_bits ? storage_bits : width; }
 };
 
 /// Synchronizer type
@@ -312,6 +318,7 @@ struct FFEdge {
     bool mux_select = false;
     bool reconvergent = false;
     std::string operation;
+    bool indexed_write = false; // a runtime address selects the receiving storage
 };
 
 /// Crossing severity
@@ -431,6 +438,7 @@ struct ClockDatabase {
     ClockNet* addNet(std::unique_ptr<ClockNet> net);
     ClockDomain* findOrCreateDomain(ClockSource* source, Edge edge);
     ClockDomain* domainForSignal(const std::string& hier_path) const;
+    bool sameCaptureDomain(const ClockDomain& a, const ClockDomain& b) const;
     bool isAsynchronous(const ClockDomain* a, const ClockDomain* b) const;
     std::optional<DomainRelationship::Type> relationshipBetween(const ClockDomain* a,
                                                                 const ClockDomain* b) const;

@@ -161,7 +161,7 @@ worded the same way in every mode:
   '--conn-bogus' (svlens conn has no option '--bogus'; see 'svlens help
   conn')`.
 - Input files are the `-f` / `-F` filelists in every mode; conn's `--waiver`,
-  `--expect`, `--convention`, `--user-rules` and `--diff`; cdc's `--sdc`,
+  `--expect`, `--convention`, `--user-rules` and `--diff`; cdc's `--sdc`, `--sgdc`,
   `--waiver`, `--cdc-config` and `--clock-yaml`; and metrics' `--baseline`.
   All of them are checked before any source is compiled.
 - The unknown-option message also covers options that reach slang's own
@@ -669,11 +669,11 @@ flop is enabled -- becomes a VIOLATION.
 
 ### Input files
 
-`--sdc`, `--clock-yaml`, `--waiver` and `--cdc-config` must exist, be files
+`--sdc`, `--sgdc`, `--clock-yaml`, `--waiver` and `--cdc-config` must exist, be files
 (not directories) and parse; otherwise the run stops with exit 255 before
 compiling. An empty or comment-only file, or a YAML file that holds only an
-empty document (`---`, `...`, `~`, `null`), is an error for `--clock-yaml`
-and `--waiver` (write `waivers: []` to waive nothing); for `--sdc` and
+empty document (`---`, `...`, `~`, `null`), is an error for `--sgdc`,
+`--clock-yaml` and `--waiver` (write `waivers: []` to waive nothing); for `--sdc` and
 `--cdc-config` it is a warning and the run continues without them. Every
 input may come from a pipe or process substitution (`--waiver <(...)`,
 `--sdc /dev/stdin`); each is read once.
@@ -718,8 +718,52 @@ elements (`g_cg[0]/u_cg/clk_o`) resolve; symbolic indices and wildcards are
 not checked. SDC timing is context only: it never waives or downgrades a
 crossing.
 
-**Waivers** (`--waiver`): see
-[`waiver-baselines.md`](waiver-baselines.md#cdc-waiver-format). In short:
+For generated clocks, `get_clocks` selects an SDC declaration while
+`get_ports` and `get_pins` follow physical paths through transparent wiring.
+An invalid ratio or unsupported `-edges`, `-edge_shift` or `-master_clock`
+produces a warning and leaves the master and period unresolved.
+
+When multiple wrappers use the same internal clock wire, the clock tree
+can trace their input pins and simple aliases back to that wire. A clock
+declared on a pin takes precedence there. A shared mux output does not
+merge its input clocks or suppress clock-logic checks.
+
+#### SGDC clock declarations
+
+Pass `--sgdc clocks.sgdc` to `svlens cdc` or `--cdc-sgdc clocks.sgdc` to
+`svlens all`. Choose either SDC or SGDC. This example uses `--top soc_top`.
+
+```text
+current_design soc_top
+clock -name soc_top.clk_a -domain CORE -period 10 -edge {0 5} -tag A
+clock -name u_cpu/clk_i -domain CORE -period 10 -edge {0 5} -tag CPU
+clock -name clk_io -domain IO -period 10 -tag IO_CLK
+sg_clock_group -asynchronous -group1 {A CPU} -group2 IO_CLK
+```
+
+Only `clock -name` is required. Paths can start at the top or be relative,
+with dots or slashes and literal indices. Optional `current_design` must
+match `--top`. Periods are positive in ns. The optional edge pair in ns
+must satisfy `0 <= rise < fall` and, when given, `fall < period`.
+
+A common explicit domain suppresses a data crossing only when capture
+edges, periods and edge pairs match. Matching omissions count as equal.
+Different periods, phases or sampling edges leave a related crossing for
+review. Clocks without a shared domain stay independent even at equal
+periods. Physical sources stay separate in the clock inventory.
+
+A unique `-tag` supplies the report's source name. An explicit
+`sg_clock_group [-asynchronous] -group1 tags -group2 tags` takes precedence
+over a shared domain for pairs across the groups. Each side accepts one
+tag or a brace list. Missing, unknown or overlapping tags cause exit 255.
+
+There is no Tcl evaluation. Other commands produce warnings. No clock,
+duplicate targets, wildcards and unsupported clock options cause exit 255.
+Check `Setup_port` and `Setup_constraint` with `--extended-checks`.
+
+#### Waivers
+
+For `--waiver`, see [`waiver-baselines.md`](waiver-baselines.md#cdc-waiver-format). In short:
 `id` and a non-empty `reason` are required, `crossing` (`src -> dst`) and
 `pattern` are globs, unknown keys are errors, and waivers that match no
 crossing are warned about and listed in `unused_waivers`.

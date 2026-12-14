@@ -402,6 +402,18 @@ ClockDomain* ClockDatabase::domainForSignal(const std::string& hier_path) const 
     return nullptr;
 }
 
+bool ClockDatabase::sameCaptureDomain(const ClockDomain& a, const ClockDomain& b) const {
+    if (a.isSameDomain(b))
+        return true;
+    // SGDC can group physically distinct clocks. Keep crossings visible
+    // when sampling edges, waveforms, periods or declared relations differ.
+    const auto* from = a.source;
+    const auto* to = b.source;
+    return from && to && !from->sgdc_domain.empty() && from->sgdc_domain == to->sgdc_domain &&
+           from->period_ns == to->period_ns && from->sgdc_edges == to->sgdc_edges && a.edge == b.edge &&
+           relationshipBetween(&a, &b) == DomainRelationship::Type::SameSource;
+}
+
 bool ClockDatabase::isAsynchronous(const ClockDomain* a, const ClockDomain* b) const {
     if (!a || !b) return true; // unknown -> conservative
     if (a->source == b->source) return false; // same source
@@ -662,7 +674,8 @@ static void writeStructuralSummary(std::ostream& out, const AnalysisResult& resu
     for (const auto& c : result.clock_db.sources) {
         if (c->type == ClockSource::Type::AutoDetected && !users.contains(c.get()))
             continue;
-        const auto origin = c->declaration == ClockSource::Declaration::Sdc    ? "sdc"
+        const auto origin = c->declaration == ClockSource::Declaration::Sgdc   ? "sgdc"
+                            : c->declaration == ClockSource::Declaration::Sdc  ? "sdc"
                             : c->declaration == ClockSource::Declaration::Yaml ? "yaml"
                             : c->type == ClockSource::Type::AutoDetected       ? "inferred"
                                                                                : "derived";
@@ -674,6 +687,10 @@ static void writeStructuralSummary(std::ostream& out, const AnalysisResult& resu
             out << *c->period_ns;
         else
             out << "null";
+        if (c->sgdc_edges)
+            out << ", \"edges_ns\": [" << c->sgdc_edges->first << ", " << c->sgdc_edges->second << "]";
+        if (!c->sgdc_domain.empty())
+            out << ", \"domain\": " << quote(c->sgdc_domain);
         out << "}";
         comma = true;
     }

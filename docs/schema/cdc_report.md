@@ -35,8 +35,10 @@ The optional [extended checks](../cdc-extended-checks.md) add an inventory of th
 elaborated design before waiver application and gated-crossing filtering.
 
 - `flops` counts classified FF nodes.
-- `clocks` gives each used or declared source, its `origin` (`sdc`, `yaml`,
-  `derived` or `inferred`), signal, master, FF count and nullable period in ns.
+- `clocks` gives each used or declared source, its `origin` (`sdc`, `sgdc`,
+  `yaml`, `derived` or `inferred`), signal, master, FF count and nullable period in ns.
+  SGDC clocks include `domain` and `edges_ns` (rise and fall times) when specified.
+  A clock tag replaces the source name while `signal` retains the physical path.
 - `clock_matrix` and `reset_matrix` count directed physical FF edges by
   clock domain and by local reset pin respectively. Each entry has `from`,
   `to` and `edges`. An absent pin is an empty string.

@@ -23,6 +23,7 @@
 #include "slang/ast/types/AllTypes.h"
 
 #include <algorithm>
+#include <map>
 #include <cmath>
 #include <cstring>
 #include <deque>
@@ -202,7 +203,7 @@ void scanInstanceForUnsafeClockDrivers(
         for (auto& src : clock_db.sources) {
             if (net != clock_db.net_by_path.end() && net->second->source != src.get())
                 continue;
-            if (src->origin_signal != wire && src->name != wire)
+            if (src->origin_signal != wire && src->origin_signal != path)
                 continue;
             // Skip SDC-declared clocks: a user that wrote
             // create_generated_clock for this signal asserts it is a
@@ -294,7 +295,7 @@ std::vector<SdcDiagnostic> ClockTreeAnalyzer::checkSdcTargets() const {
     // Resolve "u_a/u_b/pin" (or a top-level "port") against every top
     // instance. '.' separates levels too ("g_cg[0].u_cg/clk_o"). An index on
     // an inner level selects a generate-array entry or instance-array element;
-    // an index on the last level is a bit select, looked up by its base name.
+    // an index on the last level is a bit select.
     // Returns nullopt when the target cannot be checked statically.
     auto exists = [&](const std::string& target) -> std::optional<bool> {
         std::vector<std::string> parts;
@@ -338,7 +339,8 @@ std::vector<SdcDiagnostic> ClockTreeAnalyzer::checkSdcTargets() const {
             if (!top)
                 continue;
             const slang::ast::Scope* scope = &top->body;
-            for (size_t i = 0; i < parts.size() && scope; ++i) {
+            const size_t first = parts.size() > 1 && parts.front() == top->name ? 1 : 0;
+            for (size_t i = first; i < parts.size() && scope; ++i) {
                 std::string base;
                 const auto indices = splitIndices(parts[i], base);
                 const bool last = i + 1 == parts.size();
@@ -349,8 +351,21 @@ std::vector<SdcDiagnostic> ClockTreeAnalyzer::checkSdcTargets() const {
                 const slang::ast::Symbol* symbol = base.empty() ? nullptr : scope->find(base);
                 if (!symbol)
                     break;
-                if (last)
-                    return true;
+                if (last) {
+                    if (!indices || indices->size() > 1)
+                        return std::nullopt;
+                    if (indices->empty())
+                        return true;
+                    const auto* port = symbol->as_if<slang::ast::PortSymbol>();
+                    const auto* type = port                        ? &port->getType()
+                                       : symbol->getDeclaredType() ? &symbol->getDeclaredType()->getType()
+                                                                   : nullptr;
+                    if (!type || !type->hasFixedRange())
+                        return std::nullopt;
+                    if (type->getFixedRange().containsPoint(indices->front()))
+                        return true;
+                    break;
+                }
                 for (const auto index : *indices) {
                     if (!symbol)
                         break;
@@ -398,7 +413,7 @@ std::vector<SdcDiagnostic> ClockTreeAnalyzer::checkSdcTargets() const {
                                              "' matches no port, pin, or net in the design"});
     };
     for (const auto& clock : sdc_->clocks)
-        check("create_clock", clock.name, clock.target_kind, clock.target, clock.line);
+        check(sdc_->sgdc ? "clock" : "create_clock", clock.name, clock.target_kind, clock.target, clock.line);
     for (const auto& clock : sdc_->generated_clocks)
         check("create_generated_clock", clock.name, clock.target_kind, clock.target, clock.line);
     return diagnostics;
@@ -434,8 +449,10 @@ void ClockTreeAnalyzer::analyze() {
 void ClockTreeAnalyzer::importSdcClocks() {
     for (auto& clk : sdc_->clocks) {
         auto src = std::make_unique<ClockSource>();
-        src->declaration = ClockSource::Declaration::Sdc;
-        src->id = "sdc_" + clk.name;
+        src->declaration = sdc_->sgdc ? ClockSource::Declaration::Sgdc : ClockSource::Declaration::Sdc;
+        src->sgdc_domain = clk.sgdc_domain;
+        src->sgdc_edges = clk.sgdc_edges;
+        src->id = (sdc_->sgdc ? "sgdc_" : "sdc_") + clk.name;
         src->name = clk.name;
         src->type = ClockSource::Type::Primary;
         if (clk.period && std::isfinite(*clk.period) && *clk.period > 0)
@@ -444,7 +461,7 @@ void ClockTreeAnalyzer::importSdcClocks() {
         clock_db_.addSource(std::move(src));
     }
 
-    std::vector<std::pair<ClockSource*, std::string>> generated;
+    generated_.clear();
     for (auto& gen : sdc_->generated_clocks) {
         auto src = std::make_unique<ClockSource>();
         src->declaration = ClockSource::Declaration::Sdc;
@@ -456,27 +473,48 @@ void ClockTreeAnalyzer::importSdcClocks() {
         src->multiply_by = gen.multiply_by;
         src->invert = gen.invert;
 
-        auto* added = clock_db_.addSource(std::move(src));
-        generated.emplace_back(added, gen.source_clock);
+        generated_.push_back(clock_db_.addSource(std::move(src)));
     }
+}
 
+static std::string scopedClockPath(std::string name, const std::string& top) {
+    std::replace(name.begin(), name.end(), '/', '.');
+    return name.starts_with(top + ".") ? name : top + "." + name;
+}
+
+void ClockTreeAnalyzer::resolveSdcMasters() {
     // Resolve after all generated sources exist so a child can precede its
     // master in SDC. Ambiguous names, invalid ratios, and master cycles are
     // left unlinked rather than creating a false related-clock relationship.
     std::unordered_map<ClockSource*, ClockSource*> proposed;
-    for (const auto& [child, sourceName] : generated) {
+    for (size_t i = 0; i < generated_.size(); ++i) {
+        auto* child = generated_[i];
+        const auto& gen = sdc_->generated_clocks[i];
+        const auto& sourceName = gen.source_clock;
         if (sourceName.empty() || child->divide_by <= 0 || child->multiply_by <= 0)
             continue;
         ClockSource* candidate = nullptr;
         bool ambiguous = false;
-        for (const auto& source : clock_db_.sources) {
-            if (source->name != sourceName && source->origin_signal != sourceName)
-                continue;
-            if (candidate && candidate != source.get()) {
+        auto accept = [&](ClockSource* source) {
+            if (candidate && candidate != source)
                 ambiguous = true;
-                break;
+            candidate = source;
+        };
+        // get_clocks names a declaration. Object selectors name physical
+        // paths, including input pins reached through transparent wiring.
+        if (gen.source_kind.empty() || gen.source_kind == "clocks") {
+            for (const auto& source : clock_db_.sources) {
+                if (gen.source_kind == "clocks" && source->declaration != ClockSource::Declaration::Sdc)
+                    continue;
+                if (source->name == sourceName || (gen.source_kind.empty() && source->origin_signal == sourceName))
+                    accept(source.get());
             }
-            candidate = source.get();
+        } else {
+            for (const auto* top : compilation_.getRoot().topInstances) {
+                const auto path = scopedClockPath(sourceName, std::string(top->name));
+                if (auto net = clock_db_.net_by_path.find(path); net != clock_db_.net_by_path.end())
+                    accept(net->second->source);
+            }
         }
         if (!ambiguous && candidate)
             proposed[child] = candidate;
@@ -548,7 +586,8 @@ void ClockTreeAnalyzer::autoDetectClockPorts() {
                 // Check if SDC already defined this clock
                 bool already_defined = false;
                 for (auto& src : clock_db_.sources) {
-                    if (src->origin_signal == port_name) {
+                    const std::string topName(inst.name);
+                    if (scopedClockPath(src->origin_signal, topName) == topName + "." + port_name) {
                         already_defined = true;
                         break;
                     }
@@ -898,7 +937,14 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
             root_edges[std::move(from)].push_back(std::move(to));
         }
     };
+    // A run-time mux must stay a separate domain. An elaborated constant
+    // arm or a pass-through gate is an alias before checking crossings.
+    for (const auto& [output, input] : clock_detail::foldedClockAliases(compilation_, clock_db_, safe_mux_cells_)) {
+        selectedClockEdges[input].push_back(output);
+        root_edges[input].push_back(output);
+    }
     std::unordered_set<std::string> usedClocks;
+    std::unordered_set<std::string> outputNets;
     // Plain always blocks can sample a gated RAM clock, but a simulation
     // helper must not cause its parent port to become a clock source.
     std::unordered_set<std::string> plainEvents;
@@ -1055,6 +1101,7 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                             resetIndexedFieldAliases[outer + suffix].push_back(inner + suffix);
                     } else if (port.direction == slang::ast::ArgumentDirection::Out) {
                         addAlias(inner + suffix, outer + suffix);
+                        outputNets.insert(outer + suffix);
                         if (indexedResetField)
                             resetIndexedFieldAliases[inner + suffix].push_back(outer + suffix);
                     }
@@ -1148,6 +1195,7 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
 
     auto& root = compilation_.getRoot();
     std::unordered_map<std::string, std::unordered_set<ClockSource*>> candidates;
+    std::unordered_set<std::string> declared;
     std::deque<std::pair<std::string, ClockSource*>> pending;
     std::vector<std::pair<std::string, ClockSource*>> seeds;
     for (auto* top : root.topInstances) {
@@ -1169,27 +1217,18 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
             const auto& origin = source->origin_signal;
             if (origin.empty())
                 continue;
-            std::string path;
-            if (source->type == ClockSource::Type::Generated && origin.find('/') != std::string::npos) {
-                // SDC get_pins commonly names a child output as
-                // `u_gate/clk_o`. Seed that exact pin; its directed output
-                // port connection carries the declared clock to the parent
-                // signal without a global same-name guess.
-                path = origin;
-                std::replace(path.begin(), path.end(), '/', '.');
-                if (!path.starts_with(top_path + "."))
-                    path = top_path + "." + path;
-            } else if (origin.find('.') == std::string::npos) {
-                if (!top_ports.contains(origin))
-                    continue;
-                path = top_path + "." + origin;
-            } else {
-                if (!origin.starts_with(top_path + "."))
-                    continue;
-                path = origin;
-            }
+            const auto path = scopedClockPath(origin, top_path);
+            const auto relative = path.substr(top_path.size() + 1);
+            // Keep each selected input bit as its own source, including
+            // when it reaches an event through a renamed wire or port.
+            if (relative.find('.') == std::string::npos &&
+                !top_ports.contains(relative.substr(0, relative.find('['))) &&
+                source->declaration == ClockSource::Declaration::Inferred)
+                continue;
             if (source->type == ClockSource::Type::Generated)
                 branches.origins.insert(path);
+            if (source->declaration != ClockSource::Declaration::Inferred)
+                declared.insert(path);
             seeds.emplace_back(path, source.get());
             if (candidates[path].insert(source.get()).second)
                 pending.emplace_back(path, source.get());
@@ -1198,21 +1237,20 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
         // identified as a clock at an event. Seed that exact path before
         // following aliases so the input and its copies share a domain.
         std::vector<std::string> eventInputs;
-        for (const auto& [from, targets] : aliases) {
-            if (candidates.contains(from) || !from.starts_with(top_path + "."))
-                continue;
-            const auto input = from.substr(top_path.size() + 1);
-            if (!top_inputs.contains(input.substr(0, input.find_first_of("[."))) || isResetName(input))
-                continue;
-            auto drivesClock = [&](const auto& signal) { return usedClocks.contains(signal); };
-            if (!drivesClock(from) && !std::ranges::any_of(targets, drivesClock)) {
-                const auto selected = selectedClockEdges.find(from);
-                if (selected == selectedClockEdges.end() || !std::ranges::any_of(selected->second, drivesClock))
+        for (const auto* graph : {&aliases, &selectedClockEdges}) {
+            for (const auto& [from, targets] : *graph) {
+                if (candidates.contains(from) || !from.starts_with(top_path + "."))
                     continue;
+                const auto input = from.substr(top_path.size() + 1);
+                if (!top_inputs.contains(input.substr(0, input.find_first_of("[."))) || isResetName(input))
+                    continue;
+                auto drivesClock = [&](const auto& signal) { return usedClocks.contains(signal); };
+                if (drivesClock(from) || std::ranges::any_of(targets, drivesClock))
+                    eventInputs.push_back(from);
             }
-            eventInputs.push_back(from);
         }
         std::sort(eventInputs.begin(), eventInputs.end());
+        eventInputs.erase(std::unique(eventInputs.begin(), eventInputs.end()), eventInputs.end());
         for (const auto& from : eventInputs) {
             auto source = std::make_unique<ClockSource>();
             source->id = "auto_port_" + from;
@@ -1226,21 +1264,61 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
         }
     }
 
-    while (!pending.empty()) {
-        auto [path, source] = std::move(pending.front());
-        pending.pop_front();
-        // Selected port edges are clock-transparent but must stay out
-        // of the whole-signal aliases used by reset analysis.
-        for (const auto* graph : {&aliases, &selectedClockEdges}) {
-            auto it = graph->find(path);
-            if (it == graph->end())
-                continue;
-            for (const auto& next : it->second) {
-                if (candidates[next].insert(source).second)
-                    pending.emplace_back(next, source);
+    auto propagate = [&] {
+        while (!pending.empty()) {
+            auto [path, source] = std::move(pending.front());
+            pending.pop_front();
+            // Selected port edges are clock-transparent but must stay out
+            // of the whole-signal aliases used by reset analysis.
+            for (const auto* graph : {&aliases, &selectedClockEdges}) {
+                auto it = graph->find(path);
+                if (it == graph->end())
+                    continue;
+                for (const auto& next : it->second) {
+                    // A clock explicitly defined on a pin starts at that pin.
+                    if (!declared.contains(next) && candidates[next].insert(source).second)
+                        pending.emplace_back(next, source);
+                }
             }
         }
+    };
+    propagate();
+
+    // A computed clock can feed several wrappers before reaching any FF.
+    // Find the common wire before the instance walk can create one clock
+    // per wrapper. Stop at an opaque driver, never cross a gate or mux.
+    std::map<std::string, size_t> consumers;
+    auto sharedOrigin = [&](const std::string& event) {
+        if (event.empty() || isResetName(event.substr(event.rfind('.') + 1)))
+            return;
+        std::unordered_set<std::string> seen;
+        auto path = event;
+        while (!candidates.contains(path) && seen.insert(path).second) {
+            auto it = branches.parents.find(path);
+            if (it == branches.parents.end() || it->second.origin.empty() || outputNets.contains(path)) {
+                ++consumers[path];
+                return;
+            }
+            path = it->second.origin;
+        }
+    };
+    for (const auto& event : usedClocks)
+        sharedOrigin(event);
+    for (const auto& event : plainEvents)
+        if (!usedClocks.contains(event))
+            sharedOrigin(event);
+    for (const auto& [path, count] : consumers) {
+        if (count < 2)
+            continue;
+        auto source = std::make_unique<ClockSource>();
+        source->id = "auto_port_" + path;
+        source->name = path.substr(path.rfind('.') + 1);
+        source->origin_signal = path;
+        auto* clock = clock_db_.addSource(std::move(source));
+        candidates[path].insert(clock);
+        pending.emplace_back(path, clock);
     }
+    propagate();
 
     // A node reachable from more than one physical source is ambiguous, such
     // as a mux output. Leave it unresolved rather than silently choosing one.
@@ -1253,6 +1331,9 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
         clock_db_.addNet(std::move(net));
     }
 
+    // Input pin aliases now resolve, including a generated clock declared
+    // before its master. Compute roots only after linking those masters.
+    resolveSdcMasters();
     std::unordered_map<std::string, std::unordered_set<ClockSource*>> roots;
     pending.clear();
     for (const auto& [path, source] : seeds) {
@@ -1331,6 +1412,12 @@ void ClockTreeAnalyzer::propagateInstance(
             auto& port = conn->port;
             std::string port_name(port.name);
 
+            const auto pin = clock_db_.net_by_path.find(inst_path + "." + port_name);
+            if (pin != clock_db_.net_by_path.end() &&
+                pin->second->source->declaration != ClockSource::Declaration::Inferred) {
+                local_nets[port_name] = pin->second;
+                continue;
+            }
             ClockNet* parent_clock_net = nullptr;
             std::string actual_signal;
 
@@ -1520,8 +1607,7 @@ void ClockTreeAnalyzer::collectSensitivityClocks(
             const auto origin = inst.isTopLevel() ? sig_name : inst_path + "." + sig_name;
             ClockSource* found_source = nullptr;
             for (auto& src : clock_db_.sources) {
-                if (src->origin_signal == origin ||
-                    (src->type != ClockSource::Type::AutoDetected && src->name == sig_name)) {
+                if (src->origin_signal == origin) {
                     found_source = src.get();
                     break;
                 }
@@ -1835,7 +1921,7 @@ void ClockTreeAnalyzer::checkTogglePattern(const slang::ast::Statement& stmt, co
                         if (!master_src) {
                             bool ambiguous = false;
                             for (const auto& src : clock_db_.sources) {
-                                if (src->origin_signal != clock_name && src->name != clock_name)
+                                if (src->origin_signal != clock_name)
                                     continue;
                                 if (master_src && master_src != src.get()) {
                                     ambiguous = true;
@@ -2056,7 +2142,7 @@ void ClockTreeAnalyzer::importSdcRelationships() {
     auto uniqueSource = [&](const std::string& name) -> ClockSource* {
         ClockSource* found = nullptr;
         for (const auto& source : clock_db_.sources) {
-            if (source->name != name)
+            if (source->name != name || (sdc_->sgdc && source->declaration != ClockSource::Declaration::Sgdc))
                 continue;
             if (found)
                 return nullptr;
@@ -2164,6 +2250,10 @@ void ClockTreeAnalyzer::inferRelationships() {
             }
             if (already_defined) continue;
 
+            if (!a->sgdc_domain.empty() && a->sgdc_domain == b->sgdc_domain) {
+                clock_db_.relationships.push_back({a, b, DomainRelationship::Type::SameSource});
+                continue;
+            }
             // Check if they share a common root source
             auto* rootA = rootSource(a);
             auto* rootB = rootSource(b);

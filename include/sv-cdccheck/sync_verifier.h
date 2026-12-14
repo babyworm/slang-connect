@@ -35,7 +35,11 @@ public:
 
     /// Same-domain paths can also meet at an unregistered output. The
     /// caller keeps these routes alive through analyze().
-    void setOutputRoutes(const std::vector<OutputRoute>& routes) { output_routes_ = &routes; }
+    void setOutputRoutes(const std::vector<OutputRoute>& routes) {
+        outputs_.clear();
+        for (const auto& route : routes)
+            outputs_[route.source].push_back(&route);
+    }
 
     /// Hierarchical paths of instances of registered synchronizer cells
     /// (--sync-cell, cdc-config sync_cells, built-in defaults). A crossing
@@ -49,11 +53,6 @@ private:
     const std::vector<FFEdge>& edges_;
     const ClockDatabase* clock_db_ = nullptr;
 
-    /// Check if dest FF is the start of a flop sync chain (TwoFF when the
-    /// chain has two flops or is a self-shift register, ThreeFF for three or
-    /// more); analyze() then labels it by countSyncStages().
-    SyncType detectSyncPattern(const FFNode* dest_ff) const;
-
     /// Flop stages of the chain that starts at `first`: its shift_stages when
     /// it is a shift-register synchronizer (`q <= {q[N-2:0], d}`, read only
     /// at its last element), else 1, plus the same-domain single-source flops
@@ -62,13 +61,15 @@ private:
     /// the stage's width (an enable, logic, a resize); after a shift-register
     /// synchronizer that width is one element. Any other self-shift register
     /// (a deserializer or enabled shift) counts 2 and ends the chain.
-    int countSyncStages(const FFNode* first) const;
+    int countSyncStages(const FFNode* first, const FFEdge* incoming) const;
 
     /// True when the crossing has a counted chain shorter than required_stages_.
     bool missesRequiredStages(const CrossingReport& crossing) const;
 
-    /// Find downstream FF connected to given FF in the same domain
-    const FFNode* findNextFF(const FFNode* ff) const;
+    static bool isSyncCopy(const FFEdge& edge);
+
+    /// Follow only bits that the incoming edge actually delivers to the first FF.
+    const FFNode* findNextFF(const FFNode* ff, const FFEdge* incoming = nullptr) const;
 
     /// True when `ff` qualifies as a single-source sync stage:
     /// either it has exactly one fanin signal, or its body wasn't
@@ -159,7 +160,7 @@ private:
     std::vector<std::string> detector_ids_; // crossing ids as analyze() received them, by index
     int required_stages_ = 2;
     bool extended_checks_ = false;
-    const std::vector<OutputRoute>* output_routes_ = nullptr;
+    std::unordered_map<const FFNode*, std::vector<const OutputRoute*>> outputs_;
     std::vector<std::string> sync_cell_instances_;
 
     /// Precomputed indexes built at the start of analyze()

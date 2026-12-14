@@ -34,6 +34,107 @@ module top(input logic clk_a, clk_b, sel, input logic [3:0] d,
                                                      report["summary"]["cautions"]))
             return report
 
+    def test_output_port_extension(self):
+        extra = """
+module child(input logic c, input logic [1:0] d, output logic SIGN [1:0] o);
+DRIVE
+endmodule
+"""
+        body = """
+wire [3:0] w;
+child u(clk_a, d[1:0], w);
+logic b;
+always_ff @(posedge clk_b) b <= d[3];
+always_ff @(posedge clk_b) y[1] <= w[BIT];
+assign y[0] = sel ? w[BIT] : b;
+"""
+        for drive in ("always_ff @(posedge c) o <= d;",
+                      "logic a,z; always_ff @(posedge c) {a,z} <= d; assign o = {a,z};"):
+            for signed in (True, False):
+                for bit in (1, 3):
+                    with self.subTest(drive=drive, signed=signed, bit=bit):
+                        module = extra.replace("SIGN", "signed" if signed else "").replace("DRIVE", drive)
+                        rtl = body.replace("BIT", str(bit))
+                        live = signed or bit == 1
+                        rows = self.report(rtl, extra=module)["crossings"]
+                        for rule in ("Ac_cdc01", "Port_output"):
+                            self.assertEqual(any(r["rule"] == rule for r in rows), live, rows)
+                        rows = self.report(rtl, extra=module, extended=False)["crossings"]
+                        self.assertEqual(any(r["rule"] == "Ac_cdc01" for r in rows), live, rows)
+
+    def test_temporary_field_slice(self):
+        body = """
+typedef struct packed { logic [1:0] hi, lo; } pair_t;
+logic [1:0] src;
+always_ff @(posedge clk_b) src <= d[1:0];
+always_ff @(posedge clk_a) begin
+    pair_t tmp, copy;
+    tmp = {d[3:2],src};
+    copy = tmp;
+    tmp = {src,d[3:2]};
+    y <= PICK;
+end
+"""
+        for field, live in (("copy.hi", False), ("copy.lo", True), ("tmp.hi", True), ("tmp.lo", False)):
+            for extended in (True, False):
+                with self.subTest(field=field, extended=extended):
+                    rows = self.report(body.replace("PICK", field), extended=extended)["crossings"]
+                    self.assertEqual(any(r["rule"] == "Ac_cdc01" for r in rows), live, rows)
+
+    def test_temporary_input_lanes(self):
+        body = """
+always_ff @(posedge clk_b) y[1] <= d[1];
+always_ff @(posedge clk_a) begin
+    logic [3:0] tmp;
+    tmp = {d[1:0],d[3:2]};
+    y[0] <= tmp[BIT];
+end
+"""
+        for bit in range(4):
+            with self.subTest(bit=bit):
+                rows = self.report(body.replace("BIT", str(bit)))["crossings"]
+                self.assertEqual(any(r["rule"] == "Port_input" for r in rows), bit == 3)
+
+    def test_partial_masks(self):
+        body = """
+logic [1:0] a,b;
+always_ff @(posedge clk_a) a <= d[1:0] & 2'b10;
+always_ff @(posedge clk_b) b <= d[1:0] | MASK;
+assign y = (a & 2'b10) | (b & ~MASK);
+"""
+        for overlap in (False, True):
+            with self.subTest(overlap=overlap):
+                rows = self.report(body.replace("MASK", "2'b00" if overlap else "2'b10"))["crossings"]
+                for rule in ("Port_input", "Port_output"):
+                    self.assertEqual(any(r["rule"] == rule for r in rows), overlap, rows)
+
+    def test_masked_source(self):
+        body = """
+localparam logic [1:0] HIGH = 2'b10;
+logic src;
+always_ff @(posedge clk_b) src <= d[0];
+wire [1:0] w = {d[1],src} MASK;
+always_ff @(posedge clk_a) y <= w;
+"""
+        for mask, live in (("& 2'b10", False), ("| 2'b01", False), ("& 2'b01", True), ("| 2'b10", True),
+                           ("& HIGH", False), ("| ~HIGH", False), ("& ~HIGH", True), ("| HIGH", True)):
+            with self.subTest(mask=mask):
+                rows = self.report(body.replace("MASK", mask))["crossings"]
+                self.assertEqual(any(r["rule"] == "Ac_cdc01" for r in rows), live, rows)
+
+    def test_masked_read_cannot_hide_live_memory_data(self):
+        for decl in ("logic [3:0] mem [2];", "logic [1:0][3:0] mem;"):
+            for data in ("mem[1][3]", "mem[sel][3]", "1'b0"):
+                for extended in (False, True):
+                    with self.subTest(decl=decl, data=data, extended=extended):
+                        rows = self.report(f"""
+{decl}
+always_ff @(posedge clk_a) mem[sel] <= d;
+wire unused_bit = mem[0][0] & 1'b0;
+always_ff @(posedge clk_b) y[0] <= {data} | unused_bit;
+""", extended=extended)["crossings"]
+                        self.assertEqual(any(r["rule"] == "Ac_cdc01" for r in rows), data != "1'b0", rows)
+
     def test_input_shared_bit(self):
         body = """
 always_ff @(posedge clk_a) y[0] <= d[2];

@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cmath>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace sv_cdccheck {
 
@@ -118,6 +119,10 @@ void CrossingDetector::setMaxDelays(const std::vector<SdcMaxDelay>& max_delays) 
 }
 
 void CrossingDetector::analyze() {
+    std::unordered_set<const ClockSource*> gated;
+    for (const auto& net : clock_db_.nets)
+        if (net->is_gated)
+            gated.insert(net->source);
     std::unordered_map<std::string, size_t> clockNameCounts;
     if (!max_delays_.empty()) {
         for (const auto& source : clock_db_.sources)
@@ -127,8 +132,7 @@ void CrossingDetector::analyze() {
         if (!edge.source || !edge.dest) continue;
         if (!edge.source->domain || !edge.dest->domain) continue;
 
-        // Same domain -> no crossing
-        if (edge.source->domain->isSameDomain(*edge.dest->domain))
+        if (clock_db_.sameCaptureDomain(*edge.source->domain, *edge.dest->domain))
             continue;
 
         CrossingReport report;
@@ -216,16 +220,7 @@ void CrossingDetector::analyze() {
         }
 
         // Check if this is a gated-clock crossing
-        bool is_gated = false;
-        for (auto& net : clock_db_.nets) {
-            if (net->is_gated &&
-                (net->source == edge.source->domain->source ||
-                 net->source == edge.dest->domain->source)) {
-                is_gated = true;
-                break;
-            }
-        }
-
+        const bool is_gated = gated.contains(edge.source->domain->source) || gated.contains(edge.dest->domain->source);
         const bool provenGate = is_async && sameGateOrigin(edge, clock_db_);
         if (is_async && !provenGate) {
             report.severity = Severity::High;

@@ -77,6 +77,8 @@ private:
 
     /// Import create_clock / create_generated_clock from SDC
     void importSdcClocks();
+    std::vector<ClockSource*> generated_; // indexed by sdc_->generated_clocks
+    void resolveSdcMasters();
     void propagateGeneratedPeriods();
 
     /// Auto-detect clock ports by name pattern (*clk*, *clock*, *ck*)
