@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include "CdcRunner.h"
 #include "CompilationSession.h"
 
@@ -659,6 +660,43 @@ TEST_CASE("CdcRunner: --emit-sva writes SVA file alongside the JSON report",
     const bool elaborated = cdcSvaElaborates("02_missing_sync.sv", "missing_sync", opts.svaOutputFile, error);
     INFO(error);
     CHECK(elaborated);
+}
+
+TEST_CASE("CdcRunner: dual-port SVA qualifies memory addresses in the RTL scope", "[cdc][runner][emit_sva]") {
+    const std::string fixture = "dual_port_sva.sv";
+    const bool fields = GENERATE(false, true);
+    const std::string top = fields ? "dual_port_fields" : "dual_port_sva";
+    connect::CompilationSession session;
+    REQUIRE(session.compile({"test", "--top", top, cdcFixture(fixture)}));
+    const auto out = fs::temp_directory_path() / ("svlens_dual_sva_" + std::to_string(::getpid()));
+    fs::remove_all(out);
+    cdccli::CdcCliOptions opts;
+    opts.topModule = top;
+    opts.outputDir = out.string();
+    opts.format = "json";
+    opts.svaOutputFile = (out / "cdc_assertions.sva").string();
+    REQUIRE(cdccli::runCdcWithCompilation(session.compilation(), opts) == 2);
+
+    std::ifstream jsonFile(out / "cdc_report.json");
+    std::ifstream svaFile(opts.svaOutputFile);
+    const std::string json((std::istreambuf_iterator<char>(jsonFile)), std::istreambuf_iterator<char>());
+    const std::string sva((std::istreambuf_iterator<char>(svaFile)), std::istreambuf_iterator<char>());
+    if (fields) {
+        CHECK(json.find("dual_port_fields.mem.value[local_addr]") != std::string::npos);
+        CHECK(sva.find("!$stable(dual_port_fields.mem[dual_port_fields.req.addr].value)") != std::string::npos);
+        CHECK(sva.find("// cover property skipped.") != std::string::npos);
+    } else {
+        const std::string scope = "dual_port_sva.u_ram.";
+        for (const std::string addr : {"addr_a", "addr_b"}) {
+            CHECK(json.find("\"source\": \"" + scope + "mem[" + addr + "]\"") != std::string::npos);
+            CHECK(sva.find("!$stable(" + scope + "mem[" + scope + addr + "])") != std::string::npos);
+        }
+    }
+    std::string error;
+    const bool elaborated = cdcSvaElaborates(fixture, opts.topModule, opts.svaOutputFile, error);
+    INFO(error);
+    CHECK(elaborated);
+    fs::remove_all(out);
 }
 
 TEST_CASE("CdcRunner: 2FF assertion ID links SVA and JSON", "[cdc][runner][emit_sva][assert]") {
