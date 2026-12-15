@@ -778,6 +778,15 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
             return source->name;
         return {};
     };
+    // A domain may have thousands of aliases shared by many crossings.
+    // Cache ambiguous roots too, and keep opposite sampling edges distinct.
+    std::unordered_map<const ClockDomain*, std::string> roots;
+    auto escapedRoot = [&](const ClockDomain* domain) -> const std::string& {
+        auto [it, inserted] = roots.try_emplace(domain);
+        if (inserted)
+            it->second = jsonEscape(rootName(domain));
+        return it->second;
+    };
     out << "{\n";
     out << "  \"version\": \"" << kCdcReportVersion << "\",\n";
     out << "  \"tool_version\": \"" << SVLENS_VERSION << "\",\n";
@@ -795,7 +804,7 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
     for (size_t i = 0; i < result_.clock_db.domains.size(); i++) {
         auto& d = result_.clock_db.domains[i];
         out << "    {\"name\": \"" << jsonEscape(d->canonical_name) << "\", \"source\": \""
-            << jsonEscape(d->source->name) << "\", \"root_source\": \"" << jsonEscape(rootName(d.get()))
+            << jsonEscape(d->source->name) << "\", \"root_source\": \"" << escapedRoot(d.get())
             << "\", \"period_ns\": ";
         if (d->source->period_ns && std::isfinite(*d->source->period_ns) && *d->source->period_ns > 0)
             out << *d->source->period_ns;
@@ -926,8 +935,7 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
             << "\", \"dest\": \"" << jsonEscape(c.dest_signal) << "\", \"source_domain\": \""
             << jsonEscape(c.source_domain ? c.source_domain->canonical_name : "") << "\", \"dest_domain\": \""
             << jsonEscape(c.dest_domain ? c.dest_domain->canonical_name : "") << "\", \"source_root_domain\": \""
-            << jsonEscape(rootName(c.source_domain)) << "\", \"dest_root_domain\": \""
-            << jsonEscape(rootName(c.dest_domain)) << "\"";
+            << escapedRoot(c.source_domain) << "\", \"dest_root_domain\": \"" << escapedRoot(c.dest_domain) << "\"";
 
         out << ", \"capture_conditions\": [";
         for (size_t j = 0; j < c.capture_conditions.size(); ++j) {

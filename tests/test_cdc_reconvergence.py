@@ -284,6 +284,29 @@ always_ff @(posedge clk_b) begin m<=EXPR; p<=m; q<=p; end
                                          ("CAUTION", "Ac_cdc02", "three_ff") if other == "clk_a"
                                          else ("VIOLATION", "Ac_cdc01", "none"))
 
+    def test_shared_alias_preserves_each_consumers_bit_mapping(self):
+        for extended in (False, True):
+            for reverse in (False, True):
+                with self.subTest(extended=extended, reverse=reverse):
+                    loads = ["m <= bus;", "n <= {bus[0], bus[1]};"]
+                    if reverse:
+                        loads.reverse()
+                    rows = self.run_cdc("""
+logic a, b;
+logic [1:0] m, n;
+always_ff @(posedge clk_a) begin a <= d; b <= e; end
+wire [1:0] pair = {a, b};
+wire [1:0] link = pair;
+wire [1:0] bus = link;
+always_ff @(posedge clk_b) begin
+""" + "\n".join(loads) + """
+    q <= m[0];
+    r <= n[0];
+end
+""", extended=extended)
+                    synced = {(c["source"], c["dest"]) for c in rows if c["sync_type"] == "two_ff"}
+                    self.assertEqual(synced, {("top.b", "top.m"), ("top.a", "top.n")})
+
     def test_packed_capture_join_requires_distinct_lanes(self):
         for load, joined in (("{1'b0,a^b}", False), ("{a,b}", True)):
             with self.subTest(load=load):

@@ -1102,8 +1102,8 @@ struct Origin {
     bool positional = true;
     bool control = false;
     bool repeated = false;
-    std::string_view operation;
     bool inactive = false;
+    std::string_view operation;
 };
 
 struct Projection {
@@ -1418,6 +1418,11 @@ struct Feed {
     std::vector<Origin> origins;
     std::vector<FFNode*> flops;
     bool logic = false;
+
+    // Only completed entries in the bit-tracing memo can lend their
+    // storage. They are immutable and live until the walk finishes.
+    const std::vector<Origin>* shared = nullptr;
+    const std::vector<Origin>& routes() const { return shared ? *shared : origins; }
 };
 
 // Merge duplicate dependencies once per net. A linear search per path
@@ -1437,7 +1442,12 @@ void coalesce(Feed& feed) {
         return Key{o.ff,        o.port,    o.source.lo,  o.source.hi, o.output.lo,
                    o.output.hi, o.control, o.positional, o.inactive};
     };
-    std::sort(paths.begin(), paths.end(), [&](const auto& l, const auto& r) { return key(l) < key(r); });
+    std::sort(paths.begin(), paths.end(), [&](const auto& l, const auto& r) {
+        // Most comparisons in large muxes involve different source flops.
+        if (l.ff != r.ff)
+            return std::less{}(l.ff, r.ff);
+        return key(l) < key(r);
+    });
     size_t count = 0;
     for (const auto& origin : paths) {
         if (count && key(paths[count - 1]) == key(origin)) {
@@ -1446,7 +1456,7 @@ void coalesce(Feed& feed) {
             // Equal routes can reach both a guard and an index. Preserve
             // mux evidence and choose a stable witness across sort orders.
             auto rank = [](std::string_view op) { return std::tuple{op != "if" && op != "?:", op.empty(), op}; };
-            if (rank(origin.operation) < rank(prior.operation))
+            if (origin.operation != prior.operation && rank(origin.operation) < rank(prior.operation))
                 prior.operation = origin.operation;
         } else
             paths[count++] = origin;
@@ -1454,18 +1464,29 @@ void coalesce(Feed& feed) {
     paths.resize(count);
 }
 
-void project(Feed& into, const Feed& from, BitRange input, const Projection& via) {
+void project(Feed& into, const Feed& from, BitRange input, const Projection& via, bool soleCachedInput = false) {
+    assert(!into.shared);
     into.incomplete |= from.incomplete;
+    const auto& routes = from.routes();
     // A pathological expression can produce a Cartesian product of slices.
     // Bound only supplemental bit evidence, never the regular FF graph.
     constexpr size_t maxOrigins = 4096;
-    if (into.origins.size() + from.origins.size() > maxOrigins) {
+    if (into.origins.size() + routes.size() > maxOrigins) {
         into.incomplete = true;
         return;
     }
+    // A sole, unmodified input can reuse even a large mux cone.
+    // Partial overlaps and shifts still need per-origin projection.
+    if (soleCachedInput && into.origins.empty() && via.positional && !via.control && !via.inactive &&
+        via.operation.empty() && input.lo == via.output.lo && std::ranges::all_of(routes, [&](const Origin& o) {
+            return !o.output.empty() && input.lo <= o.output.lo && o.output.hi <= input.hi;
+        })) {
+        into.shared = &routes;
+        return;
+    }
     if (into.origins.empty())
-        into.origins.reserve(from.origins.size());
-    for (auto origin : from.origins) {
+        into.origins.reserve(routes.size());
+    for (auto origin : routes) {
         const auto overlap = intersect(origin.output, input);
         if (overlap.empty())
             continue;
@@ -1879,6 +1900,17 @@ private:
         return key;
     }
 
+    static void acceptRoutes(Feed& into, const Feed& cached, const std::deque<Task>& stack) {
+        if (stack.empty()) {
+            into.incomplete = cached.incomplete;
+            into.shared = &cached.routes();
+            return;
+        }
+        const auto& parent = stack.back();
+        const auto& step = parent.pending[parent.next - 1];
+        project(into, cached, step.signal.bits, step.via, parent.pending.size() == 1);
+    }
+
     Feed resolve(const InstanceFrame& frame, const SignalBits& signal) {
         Feed result;
         size_t result_low = kNoLoop;
@@ -1896,7 +1928,6 @@ private:
             stack.pop_back();
             Feed& into = stack.empty() ? result : stack.back().feed;
             size_t& into_low = stack.empty() ? result_low : stack.back().low;
-            const bool logic = !stack.empty() && stack.back().pending[stack.back().next - 1].logic;
             if (tracing()) {
                 done.feed.incomplete |= done.low < depth;
                 if (done.pending.size() > 1)
@@ -1905,20 +1936,17 @@ private:
             if (const auto entry = memo_.find(done.key); tracing() || done.low >= depth) {
                 entry->second.feed = done.feed;
                 entry->second.done = true;
+                if (tracing()) {
+                    acceptRoutes(into, entry->second.feed, stack);
+                    continue;
+                }
             } else {
                 // On a loop through a signal below it on the stack: resolved
                 // anew when reached again.
                 memo_.erase(entry);
                 into_low = std::min(into_low, done.low);
             }
-            if (tracing()) {
-                if (stack.empty())
-                    into = std::move(done.feed);
-                else {
-                    const auto& step = stack.back().pending[stack.back().next - 1];
-                    project(into, done.feed, step.signal.bits, step.via);
-                }
-            }
+            const bool logic = !stack.empty() && stack.back().pending[stack.back().next - 1].logic;
             addFeed(into, done.feed, logic);
         }
         return result;
@@ -1931,13 +1959,10 @@ private:
         auto key = keyOf(*pending.frame, pending.signal);
         if (const auto found = memo_.find(key); found != memo_.end()) {
             if (found->second.done) {
-                if (tracing()) {
-                    if (stack.empty())
-                        into = found->second.feed;
-                    else
-                        project(into, found->second.feed, pending.signal.bits, pending.via);
-                }
-                addFeed(into, found->second.feed, pending.logic);
+                if (tracing())
+                    acceptRoutes(into, found->second.feed, stack);
+                else
+                    addFeed(into, found->second.feed, pending.logic);
             } else {
                 into.incomplete = true;
                 into_low = std::min(into_low, found->second.depth);
@@ -2340,7 +2365,7 @@ void reportPorts(const slang::ast::InstanceSymbol& inst, const std::unordered_ma
             const auto from = walk.trace(frame, {symbol, {}, {0, port.width}});
             if (from.incomplete)
                 g_extended->incomplete.insert(port.path);
-            for (auto& origin : from.origins)
+            for (const auto& origin : from.routes())
                 if (origin.ff && !origin.inactive) {
                     port.uses.push_back({origin.output, origin.ff});
                     const auto src = intersect(origin.source, {0, std::max(1, origin.ff->bitSpan())});

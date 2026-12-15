@@ -81,6 +81,39 @@ struct DotFixture {
 
 } // namespace
 
+TEST_CASE("CDC usage: repeated crossings keep clock roots distinct per edge and report", "[cdc][report][lineage]") {
+    DotFixture fx;
+    auto& db = fx.result.clock_db;
+    auto* falling = db.findOrCreateDomain(fx.b->source, Edge::Negedge);
+    auto* src = fx.ff("top.src", fx.b);
+    auto* dst = fx.ff("top.dst", falling);
+    // A large alias set and many crossings expose a per-crossing net walk.
+    for (int i = 0; i < 4096; ++i) {
+        auto net = std::make_unique<ClockNet>();
+        net->hier_path = "top.clk_" + std::to_string(i);
+        net->source = fx.b->source;
+        db.root_by_path[net->hier_path] = fx.a->source;
+        db.addNet(std::move(net));
+    }
+    db.root_by_path["top.other"] = fx.b->source;
+    for (int i = 0; i < 1024; ++i)
+        fx.crossing("INFO-" + std::to_string(i), ViolationCategory::Info, SyncType::None, src, dst);
+
+    ReportGenerator generator(fx.result);
+    auto checkRoots = [&](const std::string& source) {
+        const auto json = jsonOf(generator);
+        const std::string fields = R"("source_root_domain": ")" + source + R"(", "dest_root_domain": "clk_b")";
+        size_t count = 0;
+        for (auto at = json.find(fields); at != std::string::npos; at = json.find(fields, at + fields.size()))
+            ++count;
+        CHECK(count == fx.result.crossings.size());
+    };
+    checkRoots("clk_a");
+    // Conflicting roots make only the rising-edge domain ambiguous.
+    db.root_by_path["top.clk_4095"] = fx.b->source;
+    checkRoots("");
+}
+
 TEST_CASE("CDC usage: DOT paints only unsynchronized crossings red", "[cdc][report][dot][usage]") {
     DotFixture fx;
     fx.crossing("VIOLATION-1", ViolationCategory::Violation, SyncType::None, fx.ff("top.a_q", fx.a),
