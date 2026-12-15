@@ -402,6 +402,34 @@ ClockDomain* ClockDatabase::domainForSignal(const std::string& hier_path) const 
     return nullptr;
 }
 
+std::unordered_map<std::string, ClockSource*> ClockDatabase::constraintSources() const {
+    // Clock names in constraints occupy a separate namespace from RTL ports.
+    // Fall back to a unique design clock only when no declaration owns the name.
+    std::unordered_map<std::string, ClockSource*> declared, fallback;
+    for (const auto& source : sources) {
+        const auto kind = source->declaration;
+        auto& names =
+            kind == ClockSource::Declaration::Sdc || kind == ClockSource::Declaration::Sgdc ? declared : fallback;
+        auto [it, inserted] = names.emplace(source->name, source.get());
+        if (!inserted)
+            it->second = nullptr;
+    }
+    declared.merge(fallback);
+    return declared;
+}
+
+bool ClockDatabase::sameCaptureDomain(const ClockDomain& a, const ClockDomain& b) const {
+    if (a.isSameDomain(b))
+        return true;
+    // SGDC can group physically distinct clocks. Keep crossings visible
+    // when sampling edges, waveforms, periods or declared relations differ.
+    const auto* from = a.source;
+    const auto* to = b.source;
+    return from && to && !from->sgdc_domain.empty() && from->sgdc_domain == to->sgdc_domain &&
+           from->period_ns == to->period_ns && from->sgdc_edges == to->sgdc_edges && a.edge == b.edge &&
+           relationshipBetween(&a, &b) == DomainRelationship::Type::SameSource;
+}
+
 bool ClockDatabase::isAsynchronous(const ClockDomain* a, const ClockDomain* b) const {
     if (!a || !b) return true; // unknown -> conservative
     if (a->source == b->source) return false; // same source
@@ -418,13 +446,22 @@ std::optional<DomainRelationship::Type> ClockDatabase::relationshipBetween(const
     if (a->source == b->source)
         return DomainRelationship::Type::SameSource;
 
-    for (auto& rel : relationships) {
+    // Keep conflicting declarations for Setup_constraint, but never let
+    // an exclusive group hide an explicit asynchronous crossing.
+    std::optional<DomainRelationship::Type> match;
+    for (const auto& rel : relationships) {
         if ((rel.a == a->source && rel.b == b->source) ||
             (rel.a == b->source && rel.b == a->source)) {
-            return rel.relationship;
+            // Explicit YAML relationships precede any inferred fallback.
+            if (rel.inferred)
+                return match.value_or(rel.relationship);
+            if (rel.relationship == DomainRelationship::Type::Asynchronous)
+                return rel.relationship;
+            if (!match)
+                match = rel.relationship;
         }
     }
-    return std::nullopt;
+    return match;
 }
 
 bool ClockDatabase::isSdcDeclaredRelationship(const ClockDomain* a, const ClockDomain* b) const {
@@ -662,7 +699,8 @@ static void writeStructuralSummary(std::ostream& out, const AnalysisResult& resu
     for (const auto& c : result.clock_db.sources) {
         if (c->type == ClockSource::Type::AutoDetected && !users.contains(c.get()))
             continue;
-        const auto origin = c->declaration == ClockSource::Declaration::Sdc    ? "sdc"
+        const auto origin = c->declaration == ClockSource::Declaration::Sgdc   ? "sgdc"
+                            : c->declaration == ClockSource::Declaration::Sdc  ? "sdc"
                             : c->declaration == ClockSource::Declaration::Yaml ? "yaml"
                             : c->type == ClockSource::Type::AutoDetected       ? "inferred"
                                                                                : "derived";
@@ -674,6 +712,10 @@ static void writeStructuralSummary(std::ostream& out, const AnalysisResult& resu
             out << *c->period_ns;
         else
             out << "null";
+        if (c->sgdc_edges)
+            out << ", \"edges_ns\": [" << c->sgdc_edges->first << ", " << c->sgdc_edges->second << "]";
+        if (!c->sgdc_domain.empty())
+            out << ", \"domain\": " << quote(c->sgdc_domain);
         out << "}";
         comma = true;
     }

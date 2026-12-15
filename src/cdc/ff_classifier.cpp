@@ -1285,10 +1285,12 @@ public:
             visitDefault(assign);
             return;
         }
-        const auto& rhs = assign.right();
+        const auto& rhs = assign.right().unwrapImplicitConversions();
         std::vector<std::string> signals;
         collectReferencedSignals(rhs, signals);
-        if (!signals.empty() && !isShiftOperand(rhs)) {
+        if (!signals.empty() && reg_.getType().isStruct()) {
+            shift_shaped &= isFieldShift(assign.left(), rhs);
+        } else if (!signals.empty() && !isShiftOperand(rhs)) {
             if (rhs.kind != slang::ast::ExpressionKind::Concatenation) {
                 shift_shaped = false;
             } else {
@@ -1299,6 +1301,13 @@ public:
         current_ = &own;
         rhs.visit(*this);
         current_ = &other;
+    }
+    void handle(const slang::ast::MemberAccessExpression& member) {
+        if (isRegister(member.value()) && member.member.kind == slang::ast::SymbolKind::Field &&
+            member.type->getBitWidth() == 1)
+            current_->bits.insert(member.member.as<slang::ast::FieldSymbol>().bitOffset);
+        else
+            visitDefault(member);
     }
     void handle(const slang::ast::ElementSelectExpression& select) {
         if (!isRegister(select.value())) {
@@ -1350,6 +1359,31 @@ private:
     bool isRegister(const slang::ast::Expression& expr) const {
         return expr.kind == slang::ast::ExpressionKind::NamedValue &&
                &expr.as<slang::ast::NamedValueExpression>().symbol == &reg_;
+    }
+    // Counting distinct reads alone would accept a feedback loop in
+    // the middle of the struct. Require consecutive one-bit field copies.
+    bool isFieldShift(const slang::ast::Expression& lhs, const slang::ast::Expression& rhs) const {
+        using namespace slang::ast;
+        const auto* concat = rhs.as_if<ConcatenationExpression>();
+        if (!isRegister(lhs) || !concat || concat->operands().size() != lhs.type->getBitWidth())
+            return false;
+        const auto parts = concat->operands();
+        bool left = true, right = true;
+        for (size_t i = 0; i < parts.size(); ++i) {
+            const auto& part = *parts[parts.size() - i - 1];
+            if (!isPlainCopy(part) || part.type->getBitWidth() != 1)
+                return false;
+            const auto* member = part.as_if<MemberAccessExpression>();
+            if (member && isRegister(member->value()) && member->member.kind == SymbolKind::Field) {
+                const auto bit = member->member.as<FieldSymbol>().bitOffset;
+                left &= bit + 1 == i;
+                right &= bit == i + 1;
+            } else {
+                left &= i == 0;
+                right &= i + 1 == parts.size();
+            }
+        }
+        return left || right;
     }
     bool writes(const slang::ast::Expression& lhs) const {
         using EK = slang::ast::ExpressionKind;
@@ -1884,94 +1918,42 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
 
             if (sens.clock_name.empty()) continue;
 
-            // Find or create the domain for this clock
-            ClockDomain* domain = nullptr;
+            // The elaborated declaration already accounts for generate scopes.
+            // A same-named net in a parent instance can be a different clock.
+            const auto path = sens.clock_path.empty() ? inst_path + "." + sens.clock_name : sens.clock_path;
+            ClockSource* source = nullptr;
+            if (auto net = clock_db.net_by_path.find(path); net != clock_db.net_by_path.end())
+                source = net->second->source;
 
-            // 1) Clock net lookup: the clock may have been propagated through
-            //    port connections with a different name (e.g., proc_clk <- sys_clk).
-            //    Search clock nets by matching instance + clock name patterns,
-            //    walking ALL ancestor scopes -- needed when the FF lives inside
-            //    a deep generate block (`u_sub.gen_blk[1].i_sync`) but the
-            //    propagated ClockNet lives on the enclosing instance scope
-            //    (`u_sub.clk_i`).
-            std::vector<std::string> candidate_paths;
-            candidate_paths.push_back(inst_path + "." + sens.clock_name);
-            // Ancestor walk: try every prefix of inst_path with the
-            // clock name suffix appended. This is what unblocks
-            // genvar-wrapped synchronizers in pulp/cdc_fifo_gray. An
-            // unqualified `clk_i` may be a different physical source, so
-            // global name matching belongs after this scoped walk.
-            std::string ancestor = inst_path;
-            while (true) {
-                auto pos = ancestor.rfind('.');
-                if (pos == std::string::npos)
-                    break;
-                ancestor = ancestor.substr(0, pos);
-                candidate_paths.push_back(ancestor + "." + sens.clock_name);
-            }
-            // An explicitly declared generated clock overrides a propagated
-            // master net only at its scoped target. A generated source named
-            // `clk_i` in a sibling instance must not preempt this FF's net.
-            for (auto& src : clock_db.sources) {
-                if (src->type == ClockSource::Type::Generated &&
-                    std::find(candidate_paths.begin(), candidate_paths.end(), src->origin_signal) !=
-                        candidate_paths.end()) {
-                    domain = clock_db.findOrCreateDomain(src.get(), sens.clock_edge);
+            // A generated clock can be registered after propagation. Only an
+            // exact match at this pin overrides the propagated net.
+            for (const auto& candidate : clock_db.sources) {
+                if (candidate->origin_signal != path)
+                    continue;
+                if (candidate->type == ClockSource::Type::Generated) {
+                    source = candidate.get();
                     break;
                 }
+                if (!source)
+                    source = candidate.get();
             }
-            // Use clock_db.net_by_path hash (O(1) per candidate)
-            // instead of a linear scan over clock_db.nets. The
-            // ancestor walk is itself O(D) where D is hierarchy
-            // depth, so total cost stays O(D) instead of the
-            // previous O(D * N_nets). (Code-reviewer Round 12 #1.)
-            for (auto& cp : candidate_paths) {
-                if (domain)
-                    break;
-                auto net_it = clock_db.net_by_path.find(cp);
-                if (net_it != clock_db.net_by_path.end()) {
-                    domain = clock_db.findOrCreateDomain(net_it->second->source, sens.clock_edge);
-                    break;
-                }
-            }
-
-            // 2) Reuse an inferred clock already attached to this exact
-            // declaration (other FFs in the same module may share it).
-            if (!domain && !sens.clock_path.empty()) {
-                for (auto& src : clock_db.sources) {
-                    if (src->origin_signal == sens.clock_path) {
-                        domain = clock_db.findOrCreateDomain(src.get(), sens.clock_edge);
+            if (!source && inst_path.find('.') == std::string::npos &&
+                sens.clock_path == inst_path + "." + sens.clock_name) {
+                for (const auto& candidate : clock_db.sources) {
+                    if (candidate->origin_signal == sens.clock_name) {
+                        source = candidate.get();
                         break;
                     }
                 }
             }
-
-            // 3) Only fall back to a global source name when no scoped net
-            // or exact inferred origin exists. A child `clk_i` can be wired
-            // to a different parent clock even when the top has a `clk_i`.
-            // A qualified auto-detected origin belongs to one instance;
-            // matching its leaf globally merges unrelated data clocks.
-            if (!domain) {
-                for (auto& src : clock_db.sources) {
-                    const bool scoped_auto = src->type == ClockSource::Type::AutoDetected &&
-                                             src->origin_signal.find('.') != std::string::npos;
-                    if (src->origin_signal == sens.clock_name || (!scoped_auto && src->name == sens.clock_name)) {
-                        domain = clock_db.findOrCreateDomain(src.get(), sens.clock_edge);
-                        break;
-                    }
-                }
-            }
-
-            // 4) If clock not found in db, create an auto-detected source
-            if (!domain) {
+            if (!source) {
                 auto src = std::make_unique<ClockSource>();
-                src->id = "auto_ff_" + sens.clock_name;
+                src->id = "auto_ff_" + path;
                 src->name = sens.clock_name;
-                src->type = ClockSource::Type::AutoDetected;
-                src->origin_signal = sens.clock_path.empty() ? inst_path + "." + sens.clock_name : sens.clock_path;
-                auto* src_ptr = clock_db.addSource(std::move(src));
-                domain = clock_db.findOrCreateDomain(src_ptr, sens.clock_edge);
+                src->origin_signal = path;
+                source = clock_db.addSource(std::move(src));
             }
+            auto* domain = clock_db.findOrCreateDomain(source, sens.clock_edge);
 
             // Create reset signal if present
             ResetSignal* reset_ptr = nullptr;
@@ -2089,6 +2071,11 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                         auto& type = varSymbol->getType();
                         if (type.isIntegral()) {
                             ff->width = static_cast<int>(type.getBitWidth());
+                        } else if (type.isUnpackedArray() && type.hasFixedRange() &&
+                                   type.getArrayElementType()->isIntegral()) {
+                            const auto bits = type.getBitstreamWidth();
+                            if (bits <= std::numeric_limits<int>::max())
+                                ff->storage_bits = static_cast<int>(bits);
                         }
                     }
                     const auto& var_infos = infos_by_var[var_name];
@@ -2098,6 +2085,19 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                                 ff->declared_path = ai->declared_path;
                                 ff->width = ai->lhs_width;
                                 break;
+                            }
+                            // A generate block can write a scalar declared in its
+                            // module. Keep the writer label but use the real Q path.
+                            if (inst_path != module_path &&
+                                ai->target->kind == slang::ast::ExpressionKind::NamedValue &&
+                                ai->target->type->isIntegral() && ai->target->type->getBitWidth() == 1) {
+                                const auto& symbol = ai->target->as<slang::ast::NamedValueExpression>().symbol;
+                                const auto* owner = symbol.getParentScope();
+                                if (owner && owner->asSymbol().kind == slang::ast::SymbolKind::InstanceBody) {
+                                    ff->declared_path = symbol.getHierarchicalPath();
+                                    ff->location = symbol.location;
+                                    break;
+                                }
                             }
                         }
                     }
@@ -2146,10 +2146,18 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                                    : CaptureShape{};
                     ff->plain_capture = shape.plain;
                     ff->copy_conditions = shape.copy_conditions;
-                    if (varSymbol && ff->width >= 2 && ff->fanin_signals.size() == 2 &&
-                        std::find(ff->fanin_signals.begin(), ff->fanin_signals.end(), var_name) !=
-                            ff->fanin_signals.end())
-                        classifyShift(*ff, *varSymbol, scope, shape.every_clock);
+                    if (varSymbol && ff->width >= 2) {
+                        const bool vectorShift =
+                            ff->fanin_signals.size() == 2 &&
+                            std::ranges::find(ff->fanin_signals, var_name) != ff->fanin_signals.end();
+                        const bool fieldShift = varSymbol->getType().isStruct() &&
+                                                ff->fanin_signals.size() == static_cast<size_t>(ff->width) &&
+                                                std::ranges::count_if(ff->fanin_signals, [&](const auto& name) {
+                                                    return !name.starts_with(var_name + ".");
+                                                }) == 1;
+                        if (vectorShift || fieldShift)
+                            classifyShift(*ff, *varSymbol, scope, shape.every_clock);
+                    }
                     // A twisted ring reads only itself, a gray conversion only its binary
                     // value or net, a counter itself and its step or its next-value net.
                     if (inner_stmt && varSymbol && !ff->fanin_signals.empty() && ff->fanin_signals.size() <= 2) {
@@ -2230,8 +2238,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                             std::string clk_sig = extractSignalName(*expr);
                             if (!clk_sig.empty()) {
                                 for (auto& src : clock_db.sources) {
-                                    if (src->origin_signal == clk_sig ||
-                                        src->name == clk_sig) {
+                                    if (src->origin_signal == clk_sig) {
                                         domain = clock_db.findOrCreateDomain(
                                             src.get(), Edge::Posedge);
                                         break;

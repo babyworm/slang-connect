@@ -240,13 +240,20 @@ bool ClockYamlParser::parseYaml(const std::string& content) {
 }
 
 std::vector<std::string> ClockYamlParser::applyTo(ClockDatabase& clock_db) const {
-    // Register clock sources
+    addSources(clock_db);
+    return applyGroups(clock_db);
+}
+
+void ClockYamlParser::addSources(ClockDatabase& clock_db) const {
     for (auto& yaml_src : config_.clock_sources) {
         for (auto& out : yaml_src.outputs) {
             // Check if source already exists
             ClockSource* existing = nullptr;
             for (auto& s : clock_db.sources) {
-                if (s->name == out.signal) { existing = s.get(); break; }
+                if (s->name == out.signal || s->yaml_signal == out.signal) {
+                    existing = s.get();
+                    break;
+                }
             }
 
             if (!existing) {
@@ -262,8 +269,9 @@ std::vector<std::string> ClockYamlParser::applyTo(ClockDatabase& clock_db) const
             }
         }
     }
+}
 
-    // Apply domain group relationships
+std::vector<std::string> ClockYamlParser::applyGroups(ClockDatabase& clock_db) const {
     std::vector<std::string> unresolved;
     for (auto& dg : config_.domain_groups) {
         DomainRelationship::Type rel_type;
@@ -277,7 +285,7 @@ std::vector<std::string> ClockYamlParser::applyTo(ClockDatabase& clock_db) const
         for (auto& group : dg.groups) {
             auto findSource = [&](const std::string& name) -> ClockSource* {
                 for (auto& s : clock_db.sources)
-                    if (s->name == name)
+                    if (s->name == name || s->yaml_signal == name)
                         return s.get();
                 return nullptr;
             };
@@ -290,7 +298,7 @@ std::vector<std::string> ClockYamlParser::applyTo(ClockDatabase& clock_db) const
                 for (size_t j = i + 1; j < group.size(); ++j) {
                     ClockSource* src_a = findSource(group[i]);
                     ClockSource* src_b = findSource(group[j]);
-                    if (src_a && src_b)
+                    if (src_a && src_b && src_a != src_b)
                         clock_db.relationships.push_back({src_a, src_b, rel_type});
                 }
             }

@@ -16,9 +16,14 @@ public:
                         const std::vector<std::unique_ptr<FFNode>>& ff_nodes);
 
     void analyze();
-    /// Add bit evidence to FF edges and return port diagnostics and output routes.
+    /// Collect routes needed to verify synchronizers. Boundary reports and
+    /// full port dependency tracking are optional for the CLI.
+    void analyzeWithRoutes(std::vector<OutputRoute>& outputs, std::vector<CrossingReport>* boundaries,
+                           std::vector<PortSummary>* ports, const ClockDatabase* clocks = nullptr);
     void analyzeExtended(std::vector<CrossingReport>& boundaries, std::vector<OutputRoute>& outputs,
-                         std::vector<PortSummary>& ports);
+                         std::vector<PortSummary>& ports) {
+        analyzeWithRoutes(outputs, &boundaries, &ports);
+    }
     const std::vector<FFEdge>& getEdges() const;
 
 private:

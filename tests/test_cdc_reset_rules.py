@@ -7,6 +7,9 @@ import tempfile
 import unittest
 
 BINARY = Path(sys.argv.pop(1)).resolve()
+SGDC = ("clock -name clk_a -period 10 -domain D -tag A\n"
+        "clock -name clk_b -period 10 -domain D -tag B\n")
+ASYNC = SGDC + "sg_clock_group -asynchronous -group1 A -group2 B\n"
 
 
 def ff(name, value, reset="rst_a_n", clock="clk_a", high=False, init="0"):
@@ -23,12 +26,15 @@ def chain(tag="s", reset="rst_a_n"):
 
 
 class ResetRules(unittest.TestCase):
-    def run_case(self, body, *args, prefix=""):
+    def run_case(self, body, *args, prefix="", sgdc=None):
         rtl = prefix + """
 module top(input logic clk_a, clk_b, rst_a_n, rst_b_n, d, e, sel, output logic q, r);
 """ + body + "\nendmodule\n"
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "case.sv").write_text(rtl)
+            if sgdc is not None:
+                Path(tmp, "clocks.sgdc").write_text(sgdc)
+                args = (*args, "--sgdc", "clocks.sgdc")
             proc = subprocess.run([BINARY, "cdc", "--top", "top", "case.sv", "--strict",
                                    "--extended-checks", "--format", "json", "-o", "out", "-q", *args],
                                   cwd=tmp, text=True, capture_output=True)
@@ -36,10 +42,93 @@ module top(input logic clk_a, clk_b, rst_a_n, rst_b_n, d, e, sel, output logic q
             self.assertNotEqual(proc.returncode, 255, proc.stderr)
             report = json.loads(Path(tmp, "out/cdc_report.json").read_text())
             self.assertEqual(proc.returncode, report["summary"]["violations"] + report["summary"]["cautions"])
+            self.assertEqual(sum(row["edges"] for row in report["structural"]["rdc_matrix"]),
+                             sum(row["rule"] == "Rdc_crossing" for row in report["crossings"]))
             return report["crossings"]
 
     def findings(self, rule, *args, **kwargs):
         return [c for c in self.run_case(*args, **kwargs) if c["rule"] == rule]
+
+    def test_async_guard_is_not_data(self):
+        for name in ("clear_n", "rst_sync_n"):
+            body = ("logic s1, " + name + ";\n" + ff("s1", "1'b1")
+                    + ff(name, "s1") + ff("q", "d", name))
+            self.assertFalse(self.findings("Rdc_crossing", body))
+
+    def test_async_guard_distinguished_from_functional_use(self):
+        release = "logic s1, clear_n;" + ff("s1", "1'b1") + ff("clear_n", "s1")
+        for expr in ("clear_n & d", "clear_n ? d : e"):
+            rows = self.run_case(release + ff("q", expr, "clear_n"))
+            self.assertIn("Reset_data", {r["rule"] for r in rows})
+            self.assertIn("Rdc_crossing", {r["rule"] for r in rows})
+        nested = ff("q", "d", "clear_n").replace("else q", "else if (clear_n & sel) q")
+        self.assertTrue(self.findings("Rdc_crossing", release + nested))
+        nested = nested.replace("clear_n & sel", "en")
+        for enable, live in (("clear_n & sel", True), ("sel", False)):
+            body = release + f"wire en = {enable};" + nested
+            self.assertEqual(bool(self.findings("Rdc_crossing", body)), live)
+
+    def test_partial_source_reset(self):
+        for bit in (0, 1):
+            for read in ("x[0]", "x[1]", "|x"):
+                with self.subTest(bit=bit, read=read):
+                    body = f"""
+logic [1:0] x;
+always_ff @(posedge clk_a or negedge rst_a_n)
+    if (!rst_a_n) x[{bit}] <= 0; else x <= {{d,e}};
+""" + ff("q", read, "rst_b_n")
+                    hits = self.findings("Rdc_crossing", body)
+                    self.assertEqual(len(hits), int(read == "|x" or read == f"x[{bit}]"))
+                    if hits:
+                        self.assertIn(f"[{bit}] -> [0]", hits[0]["rationale"])
+
+    def test_partial_destination_reset(self):
+        for bit in (0, 1):
+            body = ff("q", "d") + ff("r", "e") + f"""
+logic [1:0] x;
+always_ff @(posedge clk_a or negedge rst_a_n)
+    if (!rst_a_n) x[{bit}] <= 0; else x <= {{q,r}};
+"""
+            [hit] = self.findings("Rdc_crossing", body)
+            self.assertEqual(hit["source"], "top.q" if bit == 0 else "top.r")
+            self.assertIn(f"[0] -> [{1 - bit}]", hit["rationale"])
+            self.assertIn(" -> none", hit["rationale"])
+            self.assertEqual(hit["path"][-1], "top.x")
+
+    def test_partial_reset_preserves_lane_mapping(self):
+        body = """
+logic [3:0] x, y;
+always_ff @(posedge clk_a or negedge rst_a_n)
+    if (!rst_a_n) x[2:1] <= 0; else x <= {d,e,d,e};
+always_ff @(posedge clk_a or negedge rst_a_n)
+    if (!rst_a_n) y[1:0] <= 0; else y <= x;
+"""
+        [hit] = self.findings("Rdc_crossing", body)
+        self.assertIn("[2] -> [2]", hit["rationale"])
+        self.assertNotIn("[1] -> [1]", hit["rationale"])
+        self.assertFalse(self.findings("Rdc_crossing", body.replace("y[1:0]", "y[2:1]")))
+
+    def test_packed_reset_cone_through_port(self):
+        defs = """
+module child(input logic clk_a, d, input logic [0:1] rst_bus, output logic q);
+""" + ff("q", "d", "rst_bus[1]") + "endmodule\n"
+        for source, risky in (("rst_a_n & sel", True), ("rst_a_n", False)):
+            body = f"child u(clk_a, d, {{rst_b_n, {source}}}, q);"
+            self.assertEqual(bool(self.findings("Reset_logic", body, prefix=defs)), risky)
+
+    def test_packed_reset_cone(self):
+        for packed, bit in (("[1:0]", 0), ("[0:1]", 1), ("[4:3]", 3)):
+            with self.subTest(packed=packed):
+                wire = f"wire {packed} rst_bus = {{rst_b_n,VALUE}};"
+                reset = f"rst_bus[{bit}]"
+                [hit] = self.findings("Reset_logic", wire.replace("VALUE", "rst_a_n & sel") + ff("q", "d", reset))
+                self.assertIn("top.sel", hit["rationale"])
+                self.assertNotIn("top.rst_b_n", hit["rationale"])
+                tied = wire.replace("VALUE", "1'b1") + ff("q", "d", reset) + ff("r", "q")
+                self.assertTrue(self.findings("Reset_constant", tied))
+                self.assertFalse(self.findings("Rdc_crossing", tied))
+                inverted = wire.replace("VALUE", "~rst_a_n") + ff("q", "d", reset, high=True) + ff("r", "q")
+                self.assertFalse(self.findings("Rdc_crossing", inverted))
 
     def test_rdc_data_and_control(self):
         for expr, reset, role in (("q", "rst_b_n", "data"), ("q", None, "data"),
@@ -50,6 +139,51 @@ module top(input logic clk_a, clk_b, rst_a_n, rst_b_n, d, e, sel, output logic q
                 self.assertEqual(hit["source_domain"], hit["dest_domain"])
                 for detail in ("top.rst_a_n", "top." + reset if reset else "none", role):
                     self.assertIn(detail, hit["rationale"])
+
+    def test_rdc_uses_the_declared_capture_domain(self):
+        for rules, edge, reset, expected in (
+            (SGDC, "posedge", "rst_b_n", "Rdc_crossing"),
+            (SGDC, "posedge", "rst_a_n", None),
+            (ASYNC, "posedge", "rst_b_n", "Ac_cdc01"),
+            (SGDC, "negedge", "rst_b_n", "Ac_cdc01"),
+            (SGDC.replace("10 -domain D -tag B", "20 -domain D -tag B"), "posedge", "rst_b_n", "Ac_cdc01"),
+            (SGDC.replace("-tag B", "-tag B -edge {1 6}"), "posedge", "rst_b_n", "Ac_cdc01"),
+        ):
+            with self.subTest(rules=rules, edge=edge, reset=reset):
+                body = ff("q", "d") + ff("r", "q", reset, "clk_b").replace("posedge", edge)
+                hits = [h for h in self.run_case(body, sgdc=rules)
+                        if (h["source"], h["dest"]) == ("top.q", "top.r")]
+                self.assertEqual([h["rule"] for h in hits], [expected] if expected else [])
+                if expected == "Rdc_crossing":
+                    self.assertEqual(hits[0]["category"], "CAUTION")
+                    self.assertEqual((hits[0]["source_domain"], hits[0]["dest_domain"]), ("A", "B"))
+
+    def test_sgdc_release_stages_and_receiver(self):
+        for second in ("clk_a", "clk_b"):
+            with self.subTest(second=second):
+                body = ("logic rst_s1, rst_s2;\n" + ff("rst_s1", "1'b1")
+                        + ff("rst_s2", "rst_s1", clock=second) + ff("q", "d", "rst_s2", "clk_b"))
+                hits = self.run_case(body, sgdc=SGDC)
+                self.assertFalse([h for h in hits if h["rule"] == "Ac_cdc06"])
+                [release] = [h for h in hits if h["rule"] == "Reset_release" and h["dest"] == "top.q"]
+                self.assertEqual((release["category"], release.get("sync_stages")), ("INFO", 2))
+                self.assertFalse([h for h in self.findings("Reset_release", body, sgdc=ASYNC)
+                                  if h.get("sync_stages") == 2])
+
+    def test_sgdc_independent_release_chains(self):
+        body = (chain() + ff("q", "d", "rst_s2")
+                + (chain("t") + ff("r", "e", "rst_t2")).replace("clk_a", "clk_b"))
+        [duplicate] = self.findings("Reset_duplicate", body, sgdc=SGDC)
+        self.assertEqual((duplicate["source_domain"], duplicate["dest_domain"]), ("A", "B"))
+        self.assertFalse(self.findings("Reset_duplicate", body, sgdc=ASYNC))
+
+    def test_release_domain_exceptions_are_pairwise(self):
+        rules = (SGDC + "clock -name sel -period 10 -domain D -tag C\n"
+                 "sg_clock_group -asynchronous -group1 A -group2 C\n")
+        body = ("logic rst_s1, rst_s2;\n" + ff("rst_s1", "1'b1")
+                + ff("rst_s2", "rst_s1", clock="clk_b") + ff("q", "d", "rst_s2", "sel"))
+        [release] = [h for h in self.findings("Reset_release", body, sgdc=rules) if h["dest"] == "top.q"]
+        self.assertEqual(release["category"], "CAUTION")
 
     def test_rdc_same_effective_reset(self):
         for expr, high in (("rst_a_n", False), ("!rst_a_n", True), ("~(~rst_a_n)", False),

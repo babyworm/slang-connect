@@ -77,6 +77,8 @@ private:
 
     /// Import create_clock / create_generated_clock from SDC
     void importSdcClocks();
+    std::vector<ClockSource*> generated_; // indexed by sdc_->generated_clocks
+    void resolveSdcMasters();
     void propagateGeneratedPeriods();
 
     /// Auto-detect clock ports by name pattern (*clk*, *clock*, *ck*)
@@ -118,33 +120,6 @@ private:
     /// not match the isClockName heuristic.
     static bool isPortUsedAsClock(const slang::ast::InstanceSymbol& inst,
                                   const std::string& port_name);
-
-    // ── Phase 1b+: Clock divider detection ──
-
-    /// Detect fixed-ratio clock dividers: unconditional or reset-only q <= ~q
-    void detectClockDividers();
-
-    /// Recursive helper for clock divider detection: an instance body or a
-    /// generate block, at `inst_path`
-    void detectClockDividersInInstance(const slang::ast::Scope& scope, const std::string& inst_path);
-
-    /// Check a statement for toggle pattern (q <= ~q)
-    void checkTogglePattern(const slang::ast::Statement& stmt, const std::string& clock_name,
-                            const std::string& inst_path, const std::string& reset_name, bool reset_active_low,
-                            const std::string& expected_lhs = {});
-
-    /// Collect every signal name that appears on the clock side of an
-    /// always_ff sensitivity list, across the full elaborated design.
-    /// Used as the structural-evidence filter before promoting toggle
-    /// registers to generated clocks (Finding 1 guard).
-    void collectUsedClockNames();
-
-    /// Recursive helper for collectUsedClockNames: an instance body or a
-    /// generate block.
-    void collectUsedClockNamesInInstance(const slang::ast::Scope& scope);
-
-    /// Populated by collectUsedClockNames(); consumed by checkTogglePattern.
-    std::unordered_set<std::string> used_clock_names_;
 
     /// Detect PLL/MMCM module outputs as primary clock sources
     void detectPLLOutputs();

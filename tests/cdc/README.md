@@ -224,7 +224,7 @@ assertion, and its id keeps the chain's `_<N>ff`.
 |---------|---------|
 | `53_neg_unused_module_flops` | Only the `--top` hierarchy is analyzed: an uninstantiated module's crossing neither appears nor turns the real 2-FF sync into an Ac_cdc03 CAUTION (1 INFO two_ff). |
 | `54_shift_sync_tail_flop` | pulp `sync.sv` shift register (3 stages) followed by a 1-bit flop: n_ff, sync_stages 4. |
-| `55_neg_deserializer_stage_count` | An 8-bit deserializer read in parallel is no 8-stage synchronizer: two_ff, sync_stages 2. |
+| `55_neg_deserializer_stage_count` | An 8-bit deserializer read in parallel exposes its first stage (Ac_cdc05 CAUTION, two_ff, sync_stages 2). |
 | `56_neg_enabled_reg_after_sync` | An enabled register after a 2-FF sync is no third stage: two_ff, sync_stages 2. |
 | `57_sync_clear_tail_sva` | Third stage with a 1-bit synchronous clear: three_ff/3, every stage asserted under `!clr \|=>` (simulated by `make test-sva-sim`). |
 | `58_sync_clear_unstated_sva` | Third stage cleared on a 2-bit mode: three_ff/3, stages 1-2 asserted, id `cdc_INFO_1_3ff` (labels check). |

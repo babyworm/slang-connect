@@ -539,11 +539,19 @@ void collectAssignments(const slang::ast::Statement& stmt,
             }
             const auto start = assignments.size();
             collectAssignments(cond.ifTrue, assignments);
+            const auto middle = assignments.size();
             if (cond.ifFalse)
                 collectAssignments(*cond.ifFalse, assignments);
-            for (size_t i = start; i < assignments.size(); ++i)
-                for (const auto& condition : cond.conditions)
-                    assignments[i].guards.push_back(condition.expr);
+            for (size_t i = start; i < assignments.size(); ++i) {
+                auto& write = assignments[i];
+                write.outer_choice = &stmt;
+                write.outer_arm = i < middle ? &cond.ifTrue : cond.ifFalse;
+                for (const auto& condition : cond.conditions) {
+                    write.guards.push_back(condition.expr);
+                    if (i < middle && !condition.pattern)
+                        write.required.push_back(condition.expr);
+                }
+            }
             break;
         }
         case slang::ast::StatementKind::Case: {
@@ -553,8 +561,11 @@ void collectAssignments(const slang::ast::Statement& stmt,
             auto collect = [&](const slang::ast::Statement& branch) {
                 const auto start = assignments.size();
                 collectAssignments(branch, assignments);
-                for (size_t i = start; i < assignments.size(); ++i)
+                for (size_t i = start; i < assignments.size(); ++i) {
                     assignments[i].guards.insert(assignments[i].guards.end(), guards.begin(), guards.end());
+                    assignments[i].outer_choice = &stmt;
+                    assignments[i].outer_arm = &branch;
+                }
             };
             for (const auto& item : cs.items) {
                 for (const auto* value : item.expressions)
@@ -567,11 +578,16 @@ void collectAssignments(const slang::ast::Statement& stmt,
             break;
         }
         case slang::ast::StatementKind::ForLoop:
-            collectAssignments(stmt.as<slang::ast::ForLoopStatement>().body, assignments);
+        case slang::ast::StatementKind::ForeachLoop: {
+            const auto start = assignments.size();
+            collectAssignments(stmt.kind == slang::ast::StatementKind::ForLoop
+                                   ? stmt.as<slang::ast::ForLoopStatement>().body
+                                   : stmt.as<slang::ast::ForeachLoopStatement>().body,
+                               assignments);
+            for (size_t i = start; i < assignments.size(); ++i)
+                assignments[i].in_loop = true;
             break;
-        case slang::ast::StatementKind::ForeachLoop:
-            collectAssignments(stmt.as<slang::ast::ForeachLoopStatement>().body, assignments);
-            break;
+        }
         default: break;
     }
 }

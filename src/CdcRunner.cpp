@@ -13,19 +13,10 @@ namespace {
 // may appear only once: a second --sdc or --waiver used to replace the first
 // silently, which made the gate depend on argument order.
 const std::unordered_set<std::string>& cdcValueOptions() {
-    static const std::unordered_set<std::string> kOptions = {"-o",
-                                                             "--output",
-                                                             "--top",
-                                                             "--format",
-                                                             "--sdc",
-                                                             "--clock-yaml",
-                                                             "--waiver",
-                                                             "--dump-graph",
-                                                             "--sync-stages",
-                                                             "--sync-cell",
-                                                             "--glitch-free-mux-cell",
-                                                             "--cdc-config",
-                                                             "--emit-sva"};
+    static const std::unordered_set<std::string> kOptions = {
+        "-o",           "--output",  "--top",        "--format",      "--sdc",       "--sgdc",
+        "--clock-yaml", "--waiver",  "--dump-graph", "--sync-stages", "--sync-cell", "--glitch-free-mux-cell",
+        "--cdc-config", "--emit-sva"};
     return kOptions;
 }
 
@@ -70,6 +61,7 @@ void cdccli::printCdcUsage() {
         "  --format <fmt>          md|json|html|sdc|waiver|all (default: all)\n"
         "  --dump-graph <file>     Export DOT graph to file (unsynchronized crossings in red)\n"
         "  --sdc <file>            SDC file with clock definitions\n"
+        "  --sgdc <file>           SGDC clocks and tag groups (alternative to --sdc)\n"
         "  --clock-yaml <file>     Clock specification YAML file\n"
         "  --waiver <file>         Waiver YAML file: entries need an id, a crossing\n"
         "                          ('src -> dst') and/or pattern glob, and a non-empty reason\n"
@@ -100,9 +92,9 @@ void cdccli::printCdcUsage() {
         "  --verbose               Detailed progress output\n"
         "  -q, --quiet             Print only one line per VIOLATION (and per CAUTION with\n"
         "                          --strict) plus a one-line summary\n\n"
-        "  Input files given with --sdc, --clock-yaml, --waiver, or --cdc-config must exist\n"
+        "  Inputs to --sdc, --sgdc, --clock-yaml, --waiver, or --cdc-config must exist\n"
         "  and parse; otherwise the run stops with exit code 255. An empty or comment-only\n"
-        "  file (e.g. /dev/null) is also an error for --clock-yaml and --waiver (write\n"
+        "  file (e.g. /dev/null) is an error for --sgdc, --clock-yaml and --waiver (write\n"
         "  'waivers: []' to waive nothing); for --sdc and --cdc-config it is a warning and\n"
         "  the run continues without them. -v <file> is forwarded to slang as a library file.\n\n"
         "Examples:\n"
@@ -194,7 +186,10 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
                 compilationArgs.push_back(value);
             } else if (name == "--format") {
                 opts.format = value;
-            } else if (name == "--sdc") {
+            } else if (name == "--sdc" || name == "--sgdc") {
+                if (!opts.sdcFile.empty())
+                    fail("use either --sdc or --sgdc in one analysis");
+                opts.sgdc = name == "--sgdc";
                 opts.sdcFile = value;
             } else if (name == "--clock-yaml") {
                 opts.clockYamlFile = value;
@@ -267,7 +262,7 @@ bool cdccli::validateCdcOptions(const CdcCliOptions& opts) {
 bool cdccli::checkCdcInputFiles(const CdcCliOptions& opts) {
     // In the order they are loaded, before any is read.
     const std::pair<const char*, const std::string*> inputFiles[] = {{"--cdc-config", &opts.cdcConfigFile},
-                                                                     {"--sdc", &opts.sdcFile},
+                                                                     {opts.sgdc ? "--sgdc" : "--sdc", &opts.sdcFile},
                                                                      {"--clock-yaml", &opts.clockYamlFile},
                                                                      {"--waiver", &opts.waiverFile}};
     for (const auto& [option, path] : inputFiles) {

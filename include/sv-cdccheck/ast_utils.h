@@ -53,6 +53,11 @@ struct AssignInfo {
     const slang::ast::Expression* value = nullptr;
     const slang::ast::AssignmentExpression* assignment = nullptr;
     std::vector<const slang::ast::Expression*> guards;
+    // Only a true if-arm proves its predicate at the point of a write.
+    std::vector<const slang::ast::Expression*> required;
+    const slang::ast::Statement* outer_choice = nullptr;
+    const slang::ast::Statement* outer_arm = nullptr;
+    bool in_loop = false;
 };
 
 /// Collect assignments from a statement tree. For each assignment LHS = RHS,

@@ -394,7 +394,8 @@ bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs) {
     for (const auto& name : opts.userSyncCells)
         inputs.safeSyncCells.insert(name);
 
-    if (!rejectDirectoryInput("--cdc-config", opts.cdcConfigFile) || !rejectDirectoryInput("--sdc", opts.sdcFile) ||
+    if (!rejectDirectoryInput("--cdc-config", opts.cdcConfigFile) ||
+        !rejectDirectoryInput(opts.sgdc ? "--sgdc" : "--sdc", opts.sdcFile) ||
         !rejectDirectoryInput("--clock-yaml", opts.clockYamlFile) || !rejectDirectoryInput("--waiver", opts.waiverFile))
         return false;
 
@@ -423,9 +424,11 @@ bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs) {
     inputs.safeSyncCells.insert(syncCells.begin(), syncCells.end());
 
     if (!opts.sdcFile.empty()) {
-        auto sdc = sv_cdccheck::SdcParser::parse(opts.sdcFile);
+        auto sdc = opts.sgdc ? sv_cdccheck::SdcParser::parseSgdc(opts.sdcFile, opts.topModule)
+                             : sv_cdccheck::SdcParser::parse(opts.sdcFile);
         if (!sdc.error.empty()) {
-            std::cerr << "svlens cdc: error: --sdc '" << opts.sdcFile << "': " << sdc.error << "\n";
+            std::cerr << "svlens cdc: error: " << (opts.sgdc ? "--sgdc" : "--sdc") << " '" << opts.sdcFile
+                      << "': " << sdc.error << "\n";
             return false;
         }
         // Without SDC, clocks are inferred from the design as usual.
@@ -505,7 +508,7 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     if (inputs.sdc) {
         const auto& sdc = *inputs.sdc;
         if (opts.verbose)
-            std::cout << "  Loading SDC: " << opts.sdcFile << "\n";
+            std::cout << (opts.sgdc ? "  Loading SGDC: " : "  Loading SDC: ") << opts.sdcFile << "\n";
         for (const auto& warning : sdc.warnings)
             std::cerr << "svlens cdc: warning: " << opts.sdcFile << ":" << warning.line << ": " << warning.message
                       << "\n";
@@ -527,7 +530,7 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     if (inputs.clockYaml) {
         if (opts.verbose)
             std::cout << "  Loading clock YAML: " << opts.clockYamlFile << "\n";
-        inputs.clockYaml->applyTo(clockDb);
+        inputs.clockYaml->addSources(clockDb);
         if (opts.verbose)
             std::cout << "  Clock sources from YAML: " << inputs.clockYaml->getConfig().clock_sources.size() << "\n";
     }
@@ -548,28 +551,12 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     auto classifier = std::make_unique<sv_cdccheck::FFClassifier>(compilation, clockDb);
     classifier->analyze();
     if (inputs.clockYaml) {
-        // Domain groups may name clocks that only auto-detection discovers
-        // (a clock found only on a flop's event control, such as aclk, is
-        // registered by the flop classifier), so they are resolved again once
-        // every clock is known. Nothing before this reads relationships.
-        const auto known = clockDb.relationships.size();
-        const auto unresolved = inputs.clockYaml->applyTo(clockDb);
-        // applyTo re-adds pairs that already resolved on the first pass; the
-        // rest are declared pairs between auto-detected clocks. Those go first
-        // so the declaration wins over the relationship analyze() inferred.
-        std::vector<sv_cdccheck::DomainRelationship> merged;
-        for (size_t i = known; i < clockDb.relationships.size(); ++i) {
-            const auto& declared = clockDb.relationships[i];
-            const bool seen = std::any_of(clockDb.relationships.begin(), clockDb.relationships.begin() + known,
-                                          [&](const auto& existing) {
-                                              return existing.a == declared.a && existing.b == declared.b &&
-                                                     existing.relationship == declared.relationship;
-                                          });
-            if (!seen)
-                merged.push_back(declared);
-        }
-        merged.insert(merged.end(), clockDb.relationships.begin(), clockDb.relationships.begin() + known);
-        clockDb.relationships = std::move(merged);
+        // Resolve once, including clocks discovered only on event controls.
+        // Keep explicit YAML groups ahead of inferred relationships.
+        auto& relationships = clockDb.relationships;
+        const auto known = relationships.size();
+        const auto unresolved = inputs.clockYaml->applyGroups(clockDb);
+        std::rotate(relationships.begin(), relationships.begin() + known, relationships.end());
         for (const auto& name : unresolved)
             std::cerr << "svlens cdc: warning: --clock-yaml '" << opts.clockYamlFile << "': domain group clock '"
                       << name << "' matches no clock in the design; its relationships are ignored\n";
@@ -585,10 +572,10 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     std::vector<sv_cdccheck::CrossingReport> boundaries;
     std::vector<sv_cdccheck::OutputRoute> outputRoutes;
     sv_cdccheck::AnalysisResult result;
-    if (opts.extendedChecks)
-        connectivity.analyzeExtended(boundaries, outputRoutes, result.structural.emplace().ports);
-    else
-        connectivity.analyze();
+    // The synchronizer verifier needs exact lanes and observable first-stage
+    // taps even when the extra boundary diagnostics are disabled.
+    connectivity.analyzeWithRoutes(outputRoutes, opts.extendedChecks ? &boundaries : nullptr,
+                                   opts.extendedChecks ? &result.structural.emplace().ports : nullptr, &clockDb);
 
     if (opts.verbose)
         std::cout << "  FF-to-FF edges: " << connectivity.getEdges().size() << "\n";

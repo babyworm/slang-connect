@@ -35,8 +35,10 @@ The optional [extended checks](../cdc-extended-checks.md) add an inventory of th
 elaborated design before waiver application and gated-crossing filtering.
 
 - `flops` counts classified FF nodes.
-- `clocks` gives each used or declared source, its `origin` (`sdc`, `yaml`,
-  `derived` or `inferred`), signal, master, FF count and nullable period in ns.
+- `clocks` gives each used or declared source, its `origin` (`sdc`, `sgdc`,
+  `yaml`, `derived` or `inferred`), signal, master, FF count and nullable period in ns.
+  SGDC clocks include `domain` and `edges_ns` (rise and fall times) when specified.
+  A clock tag replaces the source name while `signal` retains the physical path.
 - `clock_matrix` and `reset_matrix` count directed physical FF edges by
   clock domain and by local reset pin respectively. Each entry has `from`,
   `to` and `edges`. An absent pin is an empty string.
@@ -291,8 +293,10 @@ v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
   review hint, but do not include phase or path delay and cannot prove safe
   capture timing.
 - `sdc_false_path` -- boolean; an exact directional clock-name match for an
-  SDC `set_false_path` whose `-from` and `-to` both use `get_clocks`. Pin- and
-  port-targeted exceptions are not projected onto an entire domain pair. The
+  SDC `set_false_path` whose only options are one `-from` and one `-to`,
+  each using `get_clocks`. Pin, port, edge and path filters cannot apply to
+  an entire domain pair. A declared clock takes precedence over a
+  same-named inferred source for both timing exception fields. The
   flag records a declared timing exception, not measured timing or proof that
   the crossing is synchronized or safe. It does not alter category or severity.
 - `sdc_max_delay_constraint_ns` -- nullable number; one finite positive,
@@ -448,8 +452,9 @@ earlier entry already waived it.
   driven with `cnt + 1` / `cnt + en` that the counter itself loads
   (`cnt <= cnt_next`, so both take the same step). The register must update
   in the same if/case branches as the counter: both unconditionally, or
-  under the same `if` in one `always_ff`. Both must reset asynchronously
-  to constants, the register to the gray code of the counter's reset value
+  under the same `if` in one `always_ff`. Both must share an asynchronous
+  reset root and effective polarity through any direct or inverted aliases.
+  Both reset to constants, the register to the gray code of the counter's reset value
   (both 0, for example). The gray code of a data register, of a counter
   stepping by more than one, of an input port, of a next-value net the
   counter does not load, a gray register that samples the counter only now
@@ -481,8 +486,9 @@ earlier entry already waived it.
   branch, a `case` item, `||` or `!` does not qualify. Every other signal
   the load conditions read must be a settled flop of the destination domain
   (the flop's own asynchronous reset aside), found by its declaration: a
-  net, a port, a flop of another domain, a crossing's capture flop or a
-  synchronizer stage before `--sync-stages` keeps the VIOLATION. svlens does not
+  net, a port, a flop of another domain, a crossing's capture flop, a first
+  sample of a top input or a synchronizer stage before `--sync-stages`
+  keeps the VIOLATION. svlens does not
   check that the protocol holds the data stable until the enable is seen.
   The crossing is INFO with no `sync_stages` and is not counted for
   `Ac_cdc03` reconvergence; the enable's own crossing carries the stage

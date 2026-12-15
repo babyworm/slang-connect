@@ -112,7 +112,7 @@ svlens help all
 - large-SoC waiver / baseline rollout and CI gates: [`docs/waiver-baselines.md`](docs/waiver-baselines.md)
 - SARIF / PR-summary conversion: [`docs/report-integration.md`](docs/report-integration.md)
 - release / packaging flow: [`docs/release.md`](docs/release.md)
-- current release notes: [`docs/releases/v0.5.2.md`](docs/releases/v0.5.2.md)
+- current release notes: [`docs/releases/v0.5.3.md`](docs/releases/v0.5.3.md)
 - contributing guide: [`CONTRIBUTING.md`](CONTRIBUTING.md)
 - feature roadmap: [`docs/design/feature-roadmap.md`](docs/design/feature-roadmap.md)
 
@@ -291,6 +291,9 @@ default output directory is `./connect_reports/`.
 # Basic CDC analysis with SDC
 svlens cdc -f rtl/filelist.f --top soc_top --sdc syn/clocks.sdc
 
+# Structural review with explicit SGDC clock domains
+svlens cdc -f rtl/filelist.f --top soc_top --sgdc syn/clocks.sgdc --extended-checks
+
 # With YAML clock specification
 svlens cdc -f rtl/filelist.f --top soc_top --clock-yaml clock_domains.yaml
 
@@ -306,6 +309,10 @@ svlens cdc -f rtl/filelist.f --top soc_top --extended-checks --format json
 # Export DOT graph
 svlens cdc -f rtl/filelist.f --top soc_top --dump-graph cdc_graph.dot
 ```
+
+Use either `--sdc` or `--sgdc` (`--cdc-sdc` or `--cdc-sgdc` in `svlens all`).
+The [SGDC subset](docs/cli-help.md#sgdc-clock-declarations) accepts literal
+clock paths and explicit domains. Equal periods alone leave clocks independent.
 
 The optional [extended structural checks](docs/cdc-extended-checks.md) add
 reset and clock diagnostics and refine synchronizer grouping. They can change
@@ -340,8 +347,8 @@ Key options (the full list is in `svlens help cdc`; the rules behind them in
 - `--glitch-free-mux-cell <module>` clears `Ac_cdc05` for that clock-mux
   module. `Ac_cdc05` flags run-time `sel ? a : b` clock muxes, including inside
   child modules; selects fixed at elaboration (parameters) are not flagged.
-- `--sdc`, `--clock-yaml`, `--waiver` and `--cdc-config` must exist, be files
-  and parse, else the run stops with exit 255. An empty `--waiver` or
+- `--sdc`, `--sgdc`, `--clock-yaml`, `--waiver` and `--cdc-config` must exist, be files
+  and parse, else the run stops with exit 255. An empty `--sgdc`, `--waiver` or
   `--clock-yaml` is an error (write `waivers: []` to waive nothing); an empty
   `--sdc` or `--cdc-config` is a warning. Pipes and process substitution work.
 - Single-value options may not repeat.

@@ -41,6 +41,50 @@ counts paths before waivers and gated-data filtering.
 
 ## Evidence and limits
 
+* Both modes check whether the next synchronizer stage samples the
+  captured bits. A disjoint lane cannot establish a second stage. An
+  exposed first-stage output warrants `Ac_cdc05` review even if another
+  path reaches a second stage. This includes the first bit of a packed
+  shift register exposed through a parallel output. Consecutive copies
+  of one-bit packed struct fields in a whole-register concatenation can
+  form a shift chain. Extended checks also look for duplicate first
+  captures in separate lanes of a packed register.
+* An enable that qualifies a bundled data transfer must have reached the
+  required synchronization depth. A first sample of a top-level input
+  cannot serve as a settled qualifier, including when combined with a local
+  register through a wire or a child module. The data stability requirement
+  still needs a separate protocol check.
+* Gray encoding requires a matching counter, capture domain, update guard,
+  reset root and asserted level. Both modes reject a known binary counter
+  or a mismatched encoder even when the register name contains `gray` or
+  `gry`. Use extended checks to require structural evidence for other
+  Gray-like names.
+* If bit tracing cannot map a combinational dependency to a receiving
+  lane, a downstream copy alone cannot establish a synchronizer.
+  Review the affected crossing and any `Setup_trace` entries.
+* A copy of the captured data cannot synchronize an asynchronous enable,
+  address or mux selector. This also applies when one register supplies
+  both data and control. A runtime-indexed write cannot serve as either
+  stage of a two-flop synchronizer. A proven bit-for-bit copy in a bounded
+  loop can still count as a stage.
+* Both modes check which sources can reach an indexed write. A true
+  guard can select one branch of a mux or a default-zero request block.
+  If a priority loop copies an entire packed request, rows with a constant
+  zero write bit cannot supply the write address or data. Arbitration
+  controls, independent masks, other writes and reads remain separate.
+  The checker can split one mutually exclusive choice into at most eight
+  possible writes. It drops a source only if every feasible choice excludes
+  it. Earlier reads of a temporary in the same block retain their own
+  dependencies. Each choice has a budget of 64 levels and 2,048 steps for
+  guard facts and 4,096 signal-slice states for reachability. Additional
+  choices or incomplete traces can leave extra dependencies.
+* Fixed-size arrays of integral elements use the full storage width for
+  bit tracking. A dynamic read may select several rows while the receiving
+  bit remains known. FIFO pointer synchronization alone cannot establish
+  that the data is stable at capture.
+* Signed child outputs replicate the sign bit on extension. Unsigned
+  extension contributes no FF dependency in the padded bits. Simple
+  constant bit masks up to 4,096 bits can exclude inactive inputs.
 * Plain copies carry packed offsets from the least significant bit through
   slices, fields, concatenations and ports. Simple vector port endpoints use
   declared indices. Arithmetic, reductions, dynamic selects, unknown indices
@@ -52,11 +96,21 @@ counts paths before waivers and gated-data filtering.
   The witness names the common receiving FF or top output. Intermediate
   combinational gates may be absent from the path. A stronger existing
   finding can keep its rule while the join appears in `rationale`.
+  Signals combined before a single capture bit share that synchronizer.
+  For a registered sync cell, a visible scalar first stage and a verified
+  internal copy can provide a join witness even when the cell input bit
+  mapping is unknown. This leaves the cell classification unchanged.
+  A data/control join calls for review of data stability and pulse spacing.
 * Supplemental hierarchy walks cache partial results on cycles. They limit
   expansions to 100,000 per walk and incoming bit dependencies to 4,096
   per merge. Large replications and dynamic array selections can fall back
   to whole-value dependencies. Unresolved synchronizer bit mappings are
   recorded in the crossing rationale. A missing witness cannot establish safety.
+* A clock declaration on a gate input pin takes precedence over upstream
+  aliases. Gate-enable checks compare the receiving clocks pairwise.
+  Logic between stages interrupts the copy chain. For a serial shift
+  register the selected tap determines how many stages the enable passed.
+  `--ignore-gated` keeps these enable findings.
 * Gate level propagation handles one-bit expressions up to depth 64.
   Use elaboration parameters for static modes. Unknown controls remain
   review inputs. Explicitly trusted cells and the supported SDC and clock
