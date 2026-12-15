@@ -176,7 +176,7 @@ guidance_references:
 
 reset_unresolved_references:
   - signal: top_earlgrey.u_hmac.rst_ni
-    dest_domain: clkmgr_aon_clocks.clk_main_hmac
+    dest_domain: clk_main_hmac
     conditional_mux:
       output: top_earlgrey.u_rstmgr_aon.u_0_sys_mux.clk_o
       input0: top_earlgrey.u_rstmgr_aon.u_0_sys_mux.clk0_i
@@ -193,6 +193,8 @@ reset_unresolved_references:
     conditional_mux_absent_fields: [select_source, selected_input, input1_candidate_ffs]
     conditional_mux_count: 1
     evidence: >-
+      clkmgr.sv:591-597 drives clocks_o.clk_main_hmac from the HMAC gate.
+      top_earlgrey.sv:1783,2167 routes that clock through clkmgr_aon_clocks.
       top_earlgrey.sv:2166-2168 connects rst_sys_n[Domain0Sel] to HMAC;
       rstmgr.sv:390-414 selects prim_flop_2sync output or scan_rst_ni
       through prim_clock_mux2. No unique unconditional FF driver is proven.
