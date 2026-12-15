@@ -148,6 +148,7 @@ struct Usage {
 };
 
 struct ResetGraph {
+    const ClockDatabase& clocks;
     std::unordered_map<const FFNode*, Usage> uses;
     std::map<std::string, const Expression*> candidates;
     std::vector<const ConditionalStatement*> conditionals;
@@ -418,8 +419,8 @@ struct ResetGraph {
         return pin;
     }
 
-    ResetGraph(Compilation& compilation, const ClockDatabase& clocks,
-               const std::vector<std::unique_ptr<FFNode>>& nodes) {
+    ResetGraph(Compilation& compilation, const ClockDatabase& clocks, const std::vector<std::unique_ptr<FFNode>>& nodes)
+        : clocks(clocks) {
         for (const auto& [source, dests] : clocks.directed_aliases)
             for (const auto& dest : dests)
                 drivers[dest].alias = {source, false};
@@ -578,6 +579,13 @@ int shiftedStages(const FFNode& stage, const std::string& path, const Usage::Bra
 struct Chain {
     std::vector<const FFNode*> stages;
     int depth = 0;
+
+    bool matches(const ClockDatabase& clocks, const ClockDomain& domain) const {
+        // An explicit asynchronous pair overrides a shared SGDC domain.
+        // A matching intermediate clock cannot bridge that pair.
+        return std::ranges::all_of(stages,
+                                   [&](const auto* stage) { return clocks.sameCaptureDomain(*stage->domain, domain); });
+    }
 };
 
 // A release chain is a set of unconditional copies with a common async
@@ -586,12 +594,14 @@ Chain releaseChain(const ResetGraph& graph, const Level& pin, const FFNode* stag
     if (!stage || !graph.pins.contains(stage))
         return {};
     const auto& reset = graph.pins.at(stage);
-    const auto* domain = stage->domain;
     Chain chain;
     auto path = pin.path;
     std::unordered_set<const FFNode*> seen;
-    while (stage && seen.insert(stage).second && stage->domain && stage->domain->isSameDomain(*domain) &&
-           graph.pins.contains(stage) && graph.pins.at(stage) == reset) {
+    while (stage && seen.insert(stage).second && stage->domain && graph.pins.contains(stage) &&
+           graph.pins.at(stage) == reset) {
+        if (!chain.stages.empty() && chain.stages.back()->domain != stage->domain &&
+            !chain.matches(graph.clocks, *stage->domain))
+            break;
         const auto it = graph.uses.find(stage);
         if (it == graph.uses.end())
             break;
@@ -817,7 +827,8 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
         if (crossing.rule == "Ac_cdc06")
             foreign.insert(crossing.dest_signal);
 
-    std::map<std::tuple<std::string, bool, std::string, Edge>, const Chain*> independent;
+    std::map<std::pair<std::string, bool>, std::vector<const Chain*>> independent;
+    std::unordered_set<const Chain*> checked;
     for (const auto& [key, group] : pins) {
         const auto& pin = group.pin;
         const auto& dest = *group.dest;
@@ -839,15 +850,17 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
         }
         if (stages.contains(&dest))
             continue;
-        if (!driver->domain || !driver->domain->isSameDomain(*dest.domain)) {
+        const auto& release = chains.at(label(pin));
+        if (!driver->domain || !graph.clocks.sameCaptureDomain(*driver->domain, *dest.domain) ||
+            !release.matches(graph.clocks, *dest.domain)) {
             // Existing Ac_cdc06 covers direct pins. Keep only new routes.
             if (!foreign.contains(dest.hier_path))
                 report(reports, "Reset_release", pin.path, dest, driver->domain,
-                       prefix + "The reset driver is outside the destination clock domain.",
+                       prefix + "A reset stage is outside the destination clock domain.",
                        "Check release synchronization at the receiving clock.");
             continue;
         }
-        const auto& [chain, count] = chains.at(label(pin));
+        const auto& [chain, count] = release;
         const auto review = count < requiredStages;
         auto& hit = report(reports, "Reset_release", pin.path, dest, driver->domain,
                            prefix + (chain.empty() ? "No unconditional constant-release chain found."
@@ -864,16 +877,20 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
         for (auto it = chain.rbegin(); it != chain.rend(); ++it)
             hit.path.push_back((*it)->hier_path);
         hit.path.push_back(dest.hier_path);
-        if (review)
+        if (review || !checked.insert(&release).second)
             continue;
-        auto [it, inserted] = independent.try_emplace(
-            std::tuple{source.path, source.high, driver->domain->canonical_name, driver->domain->edge},
-            &chains.at(label(pin)));
-        if (!inserted && it->second->stages.back() != chain.back()) {
-            report(reports, "Reset_duplicate", it->second->stages.front()->hier_path, *driver, driver->domain,
+        auto& previous = independent[{source.path, source.high}];
+        auto it = std::ranges::find_if(previous, [&](const Chain* other) {
+            return other->stages.back() != chain.back() &&
+                   graph.clocks.sameCaptureDomain(*other->stages.front()->domain, *driver->domain);
+        });
+        if (it != previous.end()) {
+            const auto* other = (*it)->stages.front();
+            report(reports, "Reset_duplicate", other->hier_path, *driver, other->domain,
                    "Independent release outputs for " + label(source) + " can deassert on different cycles.",
                    "Share the final reset stage or check that independently released regions are isolated.");
         }
+        previous.push_back(&release);
     }
     usage(graph, nodes, stages, reports);
 }
@@ -905,7 +922,7 @@ void crossings(const ResetGraph& graph, const std::vector<FFEdge>& edges, std::v
     for (const auto& edge : edges) {
         const auto* src = edge.source;
         const auto* dst = edge.dest;
-        if (!src || !dst || !src->domain || !dst->domain || !src->domain->isSameDomain(*dst->domain))
+        if (!src || !dst || !src->domain || !dst->domain || !graph.clocks.sameCaptureDomain(*src->domain, *dst->domain))
             continue;
         const auto from = graph.pins.find(src);
         const auto to = graph.pins.find(dst);

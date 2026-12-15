@@ -1044,6 +1044,47 @@ TEST_CASE("CDC SyncVerifier: cross-instance 2-FF chain classifies as TwoFF",
     CHECK(foundTwoFF);
 }
 
+TEST_CASE("CDC SyncVerifier: a downstream copy cannot prove a missing combinational bit route",
+          "[cdc][sync][structural]") {
+    // The counter and the response register share their physical clock.
+    // When tracing reaches its limit, the request may only enable the
+    // counter. Copying the transaction ID cannot synchronize that request.
+    ClockDatabase db;
+    std::vector<std::unique_ptr<FFNode>> nodes;
+    for (auto name : {"request", "source_q", "err_source"}) {
+        auto ff = std::make_unique<FFNode>();
+        ff->hier_path = name;
+        nodes.push_back(std::move(ff));
+    }
+    auto* a = db.addSource(std::make_unique<ClockSource>());
+    auto* b = db.addSource(std::make_unique<ClockSource>());
+    a->name = "clk_a";
+    b->name = "clk_b";
+    nodes[0]->fanin_signals = {"d"};
+    nodes[1]->fanin_signals = {"source_d"};
+    nodes[2]->fanin_signals = {"source_q"};
+    for (auto& node : nodes)
+        node->fanin_populated = true;
+    nodes[0]->domain = db.findOrCreateDomain(a, Edge::Posedge);
+    nodes[1]->domain = nodes[2]->domain = db.findOrCreateDomain(b, Edge::Posedge);
+    std::vector<FFEdge> edges(2);
+    edges[0].source = nodes[0].get();
+    edges[0].dest = edges[1].source = nodes[1].get();
+    edges[0].has_comb_logic = true;
+    edges[0].bit_mapping_missing = true;
+    edges[1].dest = nodes[2].get();
+    edges[1].bit_routes.push_back({0, 1, 0, 1, false, true});
+    CrossingDetector detector(edges, db);
+    detector.analyze();
+    auto crossings = detector.getCrossings();
+    SyncVerifier verifier(crossings, nodes, edges, &db);
+    verifier.analyze();
+    REQUIRE(crossings.size() == 1);
+    CHECK(crossings.front().category == ViolationCategory::Violation);
+    CHECK(crossings.front().sync_type == SyncType::None);
+    CHECK(crossings.front().rationale.find("unresolved bit mapping") != std::string::npos);
+}
+
 TEST_CASE("CDC SyncVerifier: comb logic before sync still blocks TwoFF",
           "[cdc][sync][comb_guard]") {
     // Pillar 2: even with the relaxed name check, an edge with

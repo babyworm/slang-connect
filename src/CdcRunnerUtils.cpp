@@ -530,7 +530,7 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     if (inputs.clockYaml) {
         if (opts.verbose)
             std::cout << "  Loading clock YAML: " << opts.clockYamlFile << "\n";
-        inputs.clockYaml->applyTo(clockDb);
+        inputs.clockYaml->addSources(clockDb);
         if (opts.verbose)
             std::cout << "  Clock sources from YAML: " << inputs.clockYaml->getConfig().clock_sources.size() << "\n";
     }
@@ -551,28 +551,12 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     auto classifier = std::make_unique<sv_cdccheck::FFClassifier>(compilation, clockDb);
     classifier->analyze();
     if (inputs.clockYaml) {
-        // Domain groups may name clocks that only auto-detection discovers
-        // (a clock found only on a flop's event control, such as aclk, is
-        // registered by the flop classifier), so they are resolved again once
-        // every clock is known. Nothing before this reads relationships.
-        const auto known = clockDb.relationships.size();
-        const auto unresolved = inputs.clockYaml->applyTo(clockDb);
-        // applyTo re-adds pairs that already resolved on the first pass; the
-        // rest are declared pairs between auto-detected clocks. Those go first
-        // so the declaration wins over the relationship analyze() inferred.
-        std::vector<sv_cdccheck::DomainRelationship> merged;
-        for (size_t i = known; i < clockDb.relationships.size(); ++i) {
-            const auto& declared = clockDb.relationships[i];
-            const bool seen = std::any_of(clockDb.relationships.begin(), clockDb.relationships.begin() + known,
-                                          [&](const auto& existing) {
-                                              return existing.a == declared.a && existing.b == declared.b &&
-                                                     existing.relationship == declared.relationship;
-                                          });
-            if (!seen)
-                merged.push_back(declared);
-        }
-        merged.insert(merged.end(), clockDb.relationships.begin(), clockDb.relationships.begin() + known);
-        clockDb.relationships = std::move(merged);
+        // Resolve once, including clocks discovered only on event controls.
+        // Keep explicit YAML groups ahead of inferred relationships.
+        auto& relationships = clockDb.relationships;
+        const auto known = relationships.size();
+        const auto unresolved = inputs.clockYaml->applyGroups(clockDb);
+        std::rotate(relationships.begin(), relationships.begin() + known, relationships.end());
         for (const auto& name : unresolved)
             std::cerr << "svlens cdc: warning: --clock-yaml '" << opts.clockYamlFile << "': domain group clock '"
                       << name << "' matches no clock in the design; its relationships are ignored\n";

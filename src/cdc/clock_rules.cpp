@@ -206,18 +206,33 @@ struct ClockRules {
         return it == drivers.end() ? nullptr : &it->second;
     }
 
+    // Reuse the same lane mapping for clock identity and for checking
+    // upstream muxes. An unresolved driver, latch or live selector stops it.
+    std::string aliasOf(const std::string& name) const {
+        if (const auto* direct = driver(name))
+            return direct->alias;
+        std::string base;
+        const auto bit = lane(name, base);
+        const auto* parent = bit ? driver(base) : nullptr;
+        if (!parent || parent->latch || parent->select)
+            return {};
+        if (const auto selected = selectedDriver(*parent, *bit))
+            return selected->alias;
+        return {};
+    }
+
     std::string resolve(std::string name, bool* folded = nullptr) const {
         std::unordered_set<std::string> seen;
-        while (const auto* d = driver(name)) {
-            if (d->alias.empty())
-                break;
+        while (true) {
+            auto source = aliasOf(name);
+            if (source.empty())
+                return name;
             if (!seen.insert(name).second)
                 return {};
             if (folded && simplified.contains(name))
                 *folded = true;
-            name = d->alias;
+            name = std::move(source);
         }
-        return name;
     }
 
     ClockDomain* domain(const std::string& clock) const {
@@ -243,7 +258,8 @@ struct ClockRules {
         return result;
     }
 
-    using StageCounts = std::unordered_map<std::string, int>;
+    using Receivers = std::vector<ClockDomain*>;
+    using StageCounts = std::map<std::pair<std::string, Receivers>, int>;
 
     // Keep offsets relative to the LSB across ports with different declared
     // index ranges. Only expand a packed value when a gate reads a lane.
@@ -325,11 +341,17 @@ struct ClockRules {
         return Driver{bitPath(clockPath(value), bit)};
     }
 
-    void enable(const std::string& name, ClockDomain* clock, Path& path, int stages, StageCounts& seen) {
+    std::optional<Driver> selectedDriver(const Driver& parent, int bit) const {
+        if (parent.value)
+            return bitDriver(*parent.value, bit);
+        return Driver{bitPath(parent.alias, bit)};
+    }
+
+    void enable(const std::string& name, Receivers receivers, Path& path, int stages, StageCounts& seen) {
         if (name.empty())
             return;
         // A bypass of the final stage can revisit a net at a smaller depth.
-        auto [previous, fresh] = seen.emplace(name, stages);
+        auto [previous, fresh] = seen.emplace(std::pair{name, receivers}, stages);
         if (!fresh && previous->second <= stages)
             return;
         previous->second = stages;
@@ -341,37 +363,72 @@ struct ClockRules {
         if (bit && f == flops.end() && !d) {
             f = flops.find(base);
             if (const auto* parent = driver(base)) {
-                if (parent->value)
-                    selected = bitDriver(*parent->value, *bit);
-                else
-                    selected = Driver{bitPath(parent->alias, *bit)};
+                selected = selectedDriver(*parent, *bit);
                 if (!selected)
                     return;
                 if (selected->value || !selected->alias.empty())
                     d = &*selected;
             }
         }
-        if (f != flops.end() && clock && f->second->domain && f->second->domain->source == clock->source) {
+        auto* source = f == flops.end() ? nullptr : f->second->domain;
+        auto* clock = receivers.front();
+        // Same-domain SGDC clocks can still have a pairwise async exception.
+        // Check all receiving stages, including the gate's own clock.
+        bool local = source && clock;
+        bool related = false;
+        if (local) {
+            for (auto* receiver : receivers) {
+                if (source->source == receiver->source || db.sameCaptureDomain(*source, *receiver))
+                    continue;
+                if (db.isAsynchronous(source, receiver)) {
+                    clock = receiver;
+                    local = false;
+                    related = false;
+                    break;
+                }
+                local = false;
+                if (source->source && !source->source->sgdc_domain.empty() && receiver->source &&
+                    source->source->sgdc_domain == receiver->source->sgdc_domain) {
+                    clock = receiver;
+                    related = true;
+                }
+            }
+        }
+        if (local) {
             const auto* ff = f->second;
             if (syncCells.contains(ff->hier_path))
                 return;
-            stages += std::max(ff->shift_stages, 1);
-            if (stages >= requiredStages)
+            const int depth = stages + std::max(ff->shift_stages, 1);
+            if (depth >= requiredStages)
                 return;
+            if (std::ranges::find(receivers, source) == receivers.end())
+                receivers.push_back(source);
             path.push_back(name);
             for (const auto* edge : inputs[ff]) {
-                if (edge->control_only || !edge->source)
+                if (!edge->source)
                     continue;
-                const auto& source = edge->source->hier_path;
+                // Walk backwards. Logic breaks a contiguous copy chain,
+                // but an earlier pair may already have synchronized the input.
+                const bool copy = !edge->control_only && !edge->has_comb_logic && !edge->indexed_write &&
+                                  !std::ranges::any_of(edge->bit_routes, &BitRoute::control);
+                const auto& upstream = edge->source->hier_path;
                 if (!bit || ff->width == 1 || edge->bit_routes.empty()) {
-                    enable(source, clock, path, stages, seen);
+                    enable(upstream, receivers, path, copy ? depth : 0, seen);
                     continue;
                 }
                 for (const auto& route : edge->bit_routes) {
-                    if (route.control || *bit < route.dst_lo || *bit >= route.dst_hi)
+                    int lane = *bit;
+                    int count = depth;
+                    if (ff->self_shift && !route.control && route.dst_hi == route.dst_lo + 1) {
+                        // A tap sees only the stages between the serial
+                        // input and its bit, in either shift direction.
+                        lane = route.dst_lo;
+                        count = stages + 1 + std::abs(*bit - lane);
+                    }
+                    if (lane < route.dst_lo || lane >= route.dst_hi || count >= requiredStages)
                         continue;
-                    auto origin = route.positional ? bitPath(source, route.src_lo + *bit - route.dst_lo) : "";
-                    enable(origin.empty() ? source : origin, clock, path, stages, seen);
+                    const auto origin = route.positional ? bitPath(upstream, route.src_lo + lane - route.dst_lo) : "";
+                    enable(origin.empty() ? upstream : origin, receivers, path, copy ? count : 0, seen);
                 }
             }
             path.pop_back();
@@ -380,15 +437,14 @@ struct ClockRules {
         if (f == flops.end() && d && !d->latch) {
             path.push_back(name);
             if (!d->alias.empty())
-                enable(d->alias, clock, path, stages, seen);
+                enable(d->alias, receivers, path, stages, seen);
             else if (d->value)
                 for (const auto& dep : dependencies(*d))
-                    enable(dep, clock, path, stages, seen);
+                    enable(dep, receivers, path, stages, seen);
             path.pop_back();
             return;
         }
-        auto* source = f == flops.end() ? nullptr : f->second->domain;
-        if (source && clock && !db.isAsynchronous(source, clock))
+        if (source && clock && !related && !db.isAsynchronous(source, clock))
             return;
         if (!emitted.emplace(path.front(), name).second)
             return;
@@ -404,8 +460,12 @@ struct ClockRules {
         r.dest_domain = clock;
         r.path = {name};
         r.path.insert(r.path.end(), path.rbegin(), path.rend());
-        r.relationship = caution ? "asynchronous" : "unknown";
-        r.rationale = caution ? "The gate enable reaches the gate from another clock after " + std::to_string(stages) +
+        r.relationship = related ? "same_source" : caution ? "asynchronous" : "unknown";
+        if (related)
+            r.rationale = "The gate enable and receiving clock share an SGDC domain but have different capture timing.";
+        else
+            r.rationale = caution
+                              ? "The gate enable reaches the gate from another clock after " + std::to_string(stages) +
                                     " of " + std::to_string(requiredStages) + " required stages."
                               : "Gate enable or input clock domain is unresolved.";
         r.recommendation =
@@ -570,8 +630,14 @@ struct ClockRules {
                     if (isAnd ? low : high) {
                         StageCounts seen;
                         Path path{name, net};
+                        // Resolve the physical latch phase through aliases, but
+                        // honor a domain explicitly attached to the gate pin.
+                        auto* capture = db.domainForSignal(clockPath(clock));
+                        if (!capture || !capture->source ||
+                            capture->source->declaration == ClockSource::Declaration::Inferred)
+                            capture = domain(clk);
                         for (const auto& dep : dependencies(*latch))
-                            enable(dep, domain(clk), path, 0, seen);
+                            enable(dep, {capture}, path, 0, seen);
                         ret = upstream(clk);
                     } else {
                         ret.reason = "Gate enable latch is transparent " +
@@ -588,7 +654,7 @@ struct ClockRules {
                     if (ff->second->domain->edge == (isAnd ? Edge::Negedge : Edge::Posedge) && !ff->second->reset) {
                         StageCounts seen;
                         Path path{name};
-                        enable(net, ff->second->domain, path, 0, seen);
+                        enable(net, {ff->second->domain}, path, 0, seen);
                         ret = upstream(clk);
                     } else {
                         ret.reason = "Gate enable FF may change during the active clock phase.";
@@ -748,11 +814,11 @@ struct ClockRules {
 };
 } // namespace
 
-std::unordered_map<std::string, std::string>
-clock_detail::foldedClockAliases(Compilation& compilation, const ClockDatabase& db,
-                                 const std::unordered_set<std::string>& safeMuxCells) {
+std::unordered_map<std::string, std::string> clock_detail::clockAliases(
+    Compilation& compilation, const ClockDatabase& db, const std::unordered_set<std::string>& safeMuxCells,
+    const std::unordered_set<std::string>& events, const std::unordered_set<std::string>& plainEvents) {
     std::vector<CrossingReport> unused;
-    ClockRules checks{compilation, db, safeMuxCells, 0, false, unused};
+    ClockRules checks{compilation, db, safeMuxCells, 0, true, unused};
     checks.collect(compilation);
     std::unordered_map<std::string, std::string> aliases;
     for (const auto& name : checks.simplified) {
@@ -760,6 +826,20 @@ clock_detail::foldedClockAliases(Compilation& compilation, const ClockDatabase& 
         if (driver && !driver->alias.empty())
             aliases.emplace(name, driver->alias);
     }
+    std::unordered_set<std::string> seen;
+    auto trace = [&](std::string name) {
+        while (!name.empty() && seen.insert(name).second) {
+            auto source = checks.aliasOf(name);
+            if (source.empty())
+                break;
+            aliases.emplace(name, source);
+            name = std::move(source);
+        }
+    };
+    for (const auto& name : events)
+        trace(name);
+    for (const auto& name : plainEvents)
+        trace(name);
     return aliases;
 }
 

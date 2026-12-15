@@ -123,11 +123,7 @@ void CrossingDetector::analyze() {
     for (const auto& net : clock_db_.nets)
         if (net->is_gated)
             gated.insert(net->source);
-    std::unordered_map<std::string, size_t> clockNameCounts;
-    if (!max_delays_.empty()) {
-        for (const auto& source : clock_db_.sources)
-            ++clockNameCounts[source->name];
-    }
+    const auto names = clock_db_.constraintSources();
     for (auto& edge : edges_) {
         if (!edge.source || !edge.dest) continue;
         if (!edge.source->domain || !edge.dest->domain) continue;
@@ -159,9 +155,9 @@ void CrossingDetector::analyze() {
         // declared exception as report context without changing CDC severity.
         bool false_path_matched = false;
         for (const auto& fp : false_paths_) {
-            if (fp.clock_to_clock && report.source_domain && report.dest_domain && report.source_domain->source &&
-                report.dest_domain->source && fp.from == report.source_domain->source->name &&
-                fp.to == report.dest_domain->source->name) {
+            if (fp.clock_to_clock && report.source_domain->source && report.dest_domain->source &&
+                names.contains(fp.from) && names.at(fp.from) == report.source_domain->source && names.contains(fp.to) &&
+                names.at(fp.to) == report.dest_domain->source) {
                 false_path_matched = true;
                 break;
             }
@@ -175,10 +171,14 @@ void CrossingDetector::analyze() {
                 constraint.to != report.dest_domain->source->name || !std::isfinite(constraint.delay) ||
                 constraint.delay <= 0)
                 continue;
-            if (clockNameCounts[constraint.from] != 1 || clockNameCounts[constraint.to] != 1) {
+            const auto* from = names.at(constraint.from);
+            const auto* to = names.at(constraint.to);
+            if (!from || !to) {
                 report.sdc_max_delay_ambiguous = true;
                 break;
             }
+            if (from != report.source_domain->source || to != report.dest_domain->source)
+                continue;
             if (declaredMaxDelay) {
                 report.sdc_max_delay_ambiguous = true;
                 declaredMaxDelay = nullptr;

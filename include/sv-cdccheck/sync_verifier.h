@@ -66,7 +66,8 @@ private:
     /// True when the crossing has a counted chain shorter than required_stages_.
     bool missesRequiredStages(const CrossingReport& crossing) const;
 
-    static bool isSyncCopy(const FFEdge& edge);
+    bool sameCaptureDomain(const ClockDomain* a, const ClockDomain* b) const;
+    bool isSyncCopy(const FFEdge& edge, const ClockDomain* launch) const;
 
     /// Follow only bits that the incoming edge actually delivers to the first FF.
     const FFNode* findNextFF(const FFNode* ff, const FFEdge* incoming = nullptr) const;
@@ -149,9 +150,8 @@ private:
     /// own domain (FFNode::gray_counter, FFNode::unit_counter) and updates in
     /// the same branches as that counter (FFNode::update_guard) and, for the
     /// gray code of a next-value net, from the net the counter loads
-    /// (FFNode::gray_next, FFNode::counter_next), and resets to the gray code
-    /// of the counter's reset value (FFNode::reset_value), so one bit changes
-    /// per clock.
+    /// (FFNode::gray_next, FFNode::counter_next), and shares the counter's
+    /// reset signal and polarity with a matching encoded reset value.
     bool isGrayCounter(const FFNode& ff) const;
 
     int info_counter_ = 0;
@@ -170,6 +170,7 @@ private:
     /// when no flop or several flops have it.
     std::unordered_map<std::string, const FFNode*> ff_by_declared_path_;
     std::unordered_map<const FFNode*, std::vector<const FFEdge*>> edges_from_;
+    std::unordered_map<std::string, std::vector<std::pair<std::string, bool>>> reset_predecessors_;
 };
 
 } // namespace sv_cdccheck

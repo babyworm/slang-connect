@@ -10,7 +10,7 @@ BINARY = Path(sys.argv.pop(1)).resolve()
 
 
 class Reconvergence(unittest.TestCase):
-    def run_cdc(self, body, *args, extended=True, extra=""):
+    def run_cdc(self, body, *args, extended=True, extra="", sgdc=""):
         rtl = extra + """
 module top(input logic clk_a, clk_b, clk_c, rst_n, d, e, sel, output logic q, r);
 """ + body + """
@@ -22,6 +22,9 @@ endmodule
                    "--format", "json", "-o", "out", "-q", *args]
             if extended:
                 cmd += ["--extended-checks"]
+            if sgdc:
+                Path(tmp, "clocks.sgdc").write_text(sgdc)
+                cmd += ["--sgdc", "clocks.sgdc"]
             proc = subprocess.run(cmd, cwd=tmp, text=True, capture_output=True)
             self.assertNotEqual(proc.returncode, 255, proc.stderr)
             report = json.loads(Path(tmp, "out/cdc_report.json").read_text())
@@ -46,6 +49,187 @@ end
 {sink}
 """
 
+    shared = """clock -name clk_a -domain A -period 11 -tag A
+clock -name clk_b -domain D -period 10 -tag B
+clock -name clk_c -domain D -period 10 -tag C
+"""
+    separate = shared + "sg_clock_group -asynchronous -group1 B -group2 C\n"
+
+    def test_sgdc_chain_and_enable(self):
+        chain = """
+logic s,m;
+always_ff @(posedge clk_a) s<=d;
+always_ff @(posedge clk_b) m<=s;
+always_ff @(posedge clk_c) q<=m;
+"""
+        gate = """
+logic s,m,n,t;
+always_ff @(posedge clk_a) begin s<=d; t<=e; end
+always_ff @(posedge clk_b) begin m<=s; n<=m; end
+always_ff @(posedge clk_c) if(n) q<=t;
+"""
+        for text, edge in ((self.shared, "posedge"), (self.separate, "posedge"),
+                           (self.shared.replace("10 -tag C", "15 -tag C"), "posedge"),
+                           (self.shared, "negedge")):
+            compatible = text == self.shared and edge == "posedge"
+            for extended in (False, True):
+                for body, dest, expected in ((chain, "top.m", "two_ff"), (gate, "top.q", "mux_sync")):
+                    with self.subTest(sgdc=text, edge=edge, extended=extended, dest=dest):
+                        rtl = body.replace("posedge clk_c", f"{edge} clk_c")
+                        rows = self.run_cdc(rtl, sgdc=text, extended=extended)
+                        row, = (c for c in rows if c["dest"] == dest and c["source_domain"] == "A")
+                        self.assertEqual((row["category"], row["sync_type"]),
+                                         ("INFO", expected) if compatible else ("VIOLATION", "none"))
+
+    def test_sgdc_joins_and_duplicate_chains(self):
+        body = """
+logic s,t,m,n,x,y;
+always_ff @(posedge clk_a) begin s<=d; t<=e; end
+always_ff @(posedge clk_b) begin m<=s; n<=m; end
+always_ff @(posedge clk_c) begin x<=t; y<=x; end
+"""
+        for sink in ("always_ff @(posedge clk_c) q<=y^n;", "assign q=y^n;"):
+            for extended in (False, True):
+                with self.subTest(sink=sink, extended=extended):
+                    rows = self.run_cdc(body + sink, sgdc=self.shared, extended=extended)
+                    self.assertEqual([c["rule"] for c in rows], ["Ac_cdc03", "Ac_cdc03"])
+                    for row in rows:
+                        if extended:
+                            self.assertIn("join=top.q", row["rationale"])
+                    rows = self.run_cdc(body + sink, sgdc=self.separate, extended=extended)
+                    self.assertFalse(any(c["rule"] == "Ac_cdc03" for c in rows))
+
+        rows = self.run_cdc(body.replace("x<=t", "x<=s") + "assign {q,r}={n,y};", sgdc=self.shared)
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertIn("duplicate=top.s[0]", row["rationale"])
+            self.assertNotIn("Ac_cdc11", row["recommendation"])
+
+    def test_mux_enable_requires_a_settled_qualifier(self):
+        for depth, qualifier, settled in ((2, "w1", False), (2, "mixed", False),
+                                          (2, "w2", True), (2, "tick", True),
+                                          (3, "w2", False), (3, "w3", True)):
+            case = f"""
+logic src, valid, v1, v2, v3, w1, w2, w3, tick, mixed;
+always_ff @(posedge clk_a) begin src<=d; valid<=e; end
+always_ff @(posedge clk_b) begin
+    v1<=valid; v2<=v1; v3<=v2;
+    w1<=sel; w2<=w1; w3<=w2;
+    tick<=~tick;
+    mixed<=sel^tick;
+    if(v{depth} && {qualifier}) q<=src;
+end
+"""
+            for extended in (False, True):
+                with self.subTest(depth=depth, qualifier=qualifier, extended=extended):
+                    rows = self.run_cdc(case, "--sync-stages", str(depth), extended=extended)
+                    row, = (c for c in rows if c["dest"] == "top.q")
+                    self.assertEqual((row["category"], row["sync_type"]),
+                                     ("INFO", "mux_sync") if settled else ("VIOLATION", "none"))
+
+    def test_mux_qualifier_tracks_input_through_comb_and_ports(self):
+        cell = """
+module combine(input logic [1:0] x, output logic y);
+    assign y = x[0] ^ x[1];
+endmodule
+"""
+        for driver, safe in (("wire x = tick ^ sel;", False),
+                             ("wire x; combine u({sel,tick},x);", False),
+                             ("wire x; combine u({other,tick},x);", True),
+                             ("wire [1:0] bus = {sel, tick}; wire x = bus[0];", True),
+                             ("wire [1:0] bus = {sel, tick}; wire x = bus[1];", False),
+                             ("wire x = sel ? tick : other;", False)):
+            case = f"""
+logic src, valid, v1, v2, tick, other, mixed;
+{driver}
+always_ff @(posedge clk_a) begin src<=d; valid<=e; end
+always_ff @(posedge clk_b) begin
+    v1<=valid; v2<=v1;
+    tick<=~tick; other<=~other;
+    mixed<=x;
+    if(v2 && mixed) q<=src;
+end
+"""
+            for extended in (False, True):
+                with self.subTest(driver=driver, extended=extended):
+                    rows = self.run_cdc(case, extended=extended, extra=cell)
+                    row, = (c for c in rows if c["dest"] == "top.q")
+                    self.assertEqual((row["category"], row["sync_type"]),
+                                     ("INFO", "mux_sync") if safe else ("VIOLATION", "none"))
+
+    def test_mux_enable_respects_counted_stages(self):
+        for tail, enough in (("v3<=v2;", True), ("if(sel) v3<=v2;", False),
+                             ("v3<=v2; r<=v2;", False)):
+            case = f"""
+logic src, valid, v1, v2, v3;
+always_ff @(posedge clk_a) begin src<=d; valid<=e; end
+always_ff @(posedge clk_b) begin
+    v1<=valid; v2<=v1;
+    {tail}
+    if(v3) q<=src;
+end
+"""
+            for extended in (False, True):
+                with self.subTest(tail=tail, extended=extended):
+                    rows = self.run_cdc(case, "--sync-stages", "3", extended=extended)
+                    valid, = (c for c in rows if c["dest"] == "top.v1")
+                    self.assertEqual(valid["sync_stages"], 3 if enough else 2)
+                    row, = (c for c in rows if c["dest"] == "top.q")
+                    self.assertEqual((row["category"], row["sync_type"]),
+                                     ("INFO", "mux_sync") if enough else ("VIOLATION", "none"))
+
+    def test_first_stage_cannot_enable_its_own_copy(self):
+        for control in ("v1", "sel"):
+            case = f"""
+logic src, valid, v1, v2;
+always_ff @(posedge clk_a) begin src<=d; valid<=e; end
+always_ff @(posedge clk_b) begin
+    v1<=valid;
+    if({control}) v2<=v1;
+    if(v2) q<=src;
+end
+"""
+            for extended in (False, True):
+                with self.subTest(control=control, extended=extended):
+                    rows = self.run_cdc(case, extended=extended)
+                    kinds = {c["source"]: c["sync_type"] for c in rows}
+                    self.assertEqual(kinds, {"top.src": "none", "top.valid": "none"} if control == "v1" else
+                                     {"top.src": "mux_sync", "top.valid": "two_ff"})
+
+    def test_sgdc_pairwise_exception_cannot_be_bridged(self):
+        text = self.separate + "clock -name sel -domain D -period 10 -tag X\n"
+        body = """
+logic s,m,n,t;
+always_ff @(posedge clk_a) s<=d;
+always_ff @(posedge clk_a) t<=e;
+always_ff @(posedge clk_b) m<=s;
+always_ff @(posedge sel) n<=m;
+always_ff @(posedge clk_c) q<=n;
+"""
+        for extended in (False, True):
+            rows = self.run_cdc(body, "--sync-stages", "3", sgdc=text, extended=extended)
+            first, = (row for row in rows if row["dest"] == "top.m")
+            self.assertEqual((first.get("sync_stages"), first["category"]), (2, "VIOLATION"))
+            gated = body.replace("q<=n;", "if(n) q<=t;")
+            rows = self.run_cdc(gated, sgdc=text, extended=extended)
+            gate, = (row for row in rows if row["dest"] == "top.q")
+            self.assertEqual((gate["category"], gate["sync_type"]), ("VIOLATION", "none"))
+
+    def test_sgdc_three_duplicate_chains(self):
+        body = """
+logic s,b1,b2,c1,c2,x1,x2;
+always_ff @(posedge clk_a) s<=d;
+always_ff @(posedge clk_b) begin b1<=s; b2<=b1; end
+always_ff @(posedge clk_c) begin c1<=s; c2<=c1; end
+always_ff @(posedge sel) begin x1<=s; x2<=x1; end
+assign q=b2|c2|x2;
+"""
+        for text, count in ((self.shared, 3), (self.separate, 2)):
+            rows = self.run_cdc(body, sgdc=text + "clock -name sel -domain D -period 10 -tag X\n")
+            self.assertEqual(len(rows), 3)
+            for row in rows:
+                self.assertIn(f"duplicate=top.s[0] chains={count}", row["rationale"])
+
     def test_same_domain_pair_is_insufficient(self):
         case = self.pair("always_ff @(posedge clk_b) q <= a2;")
         self.assertEqual([c["category"] for c in self.run_cdc(case)], ["INFO", "INFO"])
@@ -67,6 +251,56 @@ end
                         self.assertIn("clk_a", row["rationale"])
                         self.assertIn(clock, row["rationale"])
                         self.assertIn("depths=3,2" if piped else "depths=2,2", row["rationale"])
+
+    def test_combined_sources_share_one_capture(self):
+        for chain in ("logic m,p; always_ff @(posedge clk_b) begin m<=combined; p<=m; end assign q=p;",
+                      "logic m,p; always_ff @(posedge clk_b) begin m<=combined; p<=m; q<=p; end",
+                      "logic [1:0] m; always_ff @(posedge clk_b) m<={m[0],combined}; assign q=m[1];"):
+            with self.subTest(chain=chain):
+                rows = self.run_cdc("""
+logic a,b;
+wire combined=a^b;
+always_ff @(posedge clk_a) begin a<=d; b<=e; end
+""" + chain)
+                self.assertEqual([c["rule"] for c in rows], ["Ac_cdc02", "Ac_cdc02"])
+                for row in rows:
+                    self.assertNotIn("Independent synchronizers", row["rationale"])
+
+    def test_first_stage_binary_logic_is_independent_of_wire_alias(self):
+        body = """
+logic a,b,m,p;
+always_ff @(posedge clk_a) a<=d;
+always_ff @(posedge OTHER) b<=e;
+wire combined=a^b;
+always_ff @(posedge clk_b) begin m<=EXPR; p<=m; q<=p; end
+"""
+        for extended in (True, False):
+            for other in ("clk_a", "clk_b", "clk_c"):
+                for expr in ("combined", "a^b"):
+                    with self.subTest(extended=extended, other=other, expr=expr):
+                        rows = self.run_cdc(body.replace("OTHER", other).replace("EXPR", expr), extended=extended)
+                        row, = (r for r in rows if r["source"] == "top.a")
+                        self.assertEqual((row["category"], row["rule"], row["sync_type"]),
+                                         ("CAUTION", "Ac_cdc02", "three_ff") if other == "clk_a"
+                                         else ("VIOLATION", "Ac_cdc01", "none"))
+
+    def test_packed_capture_join_requires_distinct_lanes(self):
+        for load, joined in (("{1'b0,a^b}", False), ("{a,b}", True)):
+            with self.subTest(load=load):
+                rows = self.run_cdc(f"""
+logic a,b;
+logic [1:0] m,p;
+wire [1:0] combined = {load};
+always_ff @(posedge clk_a) begin a<=d; b<=e; end
+always_ff @(posedge clk_b) begin
+    m<=combined;
+    p<={{m[0],m[1]}};
+    q<=p[0]^p[1];
+end
+""")
+                self.assertEqual(len(rows), 2)
+                for row in rows:
+                    self.assertEqual("join=top.q" in row["rationale"], joined, row)
 
     def test_duplicate_is_separate_from_join(self):
         for expression in ("a2", "a2 ^ b2"):
@@ -92,6 +326,18 @@ assign {{q,r}} = last;
             rows = self.run_cdc(case)
             self.assertEqual([c["rule"] for c in rows], ["Ac_cdc04"])
             self.assertEqual(rows[0]["category"], "CAUTION")
+
+    def test_binary_counter_cannot_claim_gray_by_name(self):
+        case = """
+logic [3:0] wptr_gray, first, last;
+always_ff @(posedge clk_a or negedge rst_n)
+    if (!rst_n) wptr_gray <= 0; else wptr_gray <= wptr_gray + 1'b1;
+always_ff @(posedge clk_b) begin first <= wptr_gray; last <= first; end
+assign q = |last;
+"""
+        for extended in (False, True):
+            row, = self.run_cdc(case, extended=extended)
+            self.assertEqual((row["category"], row["rule"]), ("CAUTION", "Ac_cdc04"))
 
     def test_packed_bits_are_not_a_join(self):
         for packed, load in (("logic [1:0] bundle;", "bundle <= {a2,b2};"),
@@ -163,6 +409,18 @@ end
                                  [("Ac_cdc01", "VIOLATION")])
                 self.assertIn("mux-select=top.s1", rows[0]["rationale"])
 
+    def test_guard_and_read_index_share_a_control_path(self):
+        rows = self.run_cdc("""
+logic s1;
+wire [1:0] data = {d, e};
+always_ff @(posedge clk_a) s1 <= sel;
+always_ff @(posedge clk_b) if (s1) q <= data[s1];
+""")
+        row, = rows
+        self.assertEqual(row["category"], "VIOLATION")
+        self.assertIn("reconvergent-source=top.s1", row["rationale"])
+        self.assertIn("mux-select=top.s1", row["rationale"])
+
     def test_glitch_repeated_path(self):
         for other in ("s1", "d"):
             with self.subTest(other=other):
@@ -178,6 +436,38 @@ always_ff @(posedge clk_b) q <= first;
                 self.assertEqual([c["rule"] for c in rows], ["Ac_cdc02"])
                 self.assertEqual("reconvergent-source=top.s1" in rows[0]["rationale"], other == "s1")
                 self.assertIn("op=^", rows[0]["rationale"])
+
+    def test_visible_copy_inside_registered_cell_can_rejoin_control(self):
+        cell = """
+module sync_2ff(input logic clk, a, b, output logic z);
+logic m;
+always_ff @(posedge clk) begin m <= a ^ b; z <= COPY; end
+endmodule
+"""
+        body = """
+logic a,b,v,v1,v2,z;
+always_ff @(posedge clk_a) a<=d;
+always_ff @(posedge clk_c) begin v<=sel; b<=e; end
+sync_2ff u(clk_b,a,b,z);
+always_ff @(posedge clk_b) begin
+    v1 <= v; v2 <= v1;
+    if (v2) q <= DATA;
+end
+"""
+        for copy, data in (("m", "z"), ("m", "d"), ("1'b0", "z")):
+            with self.subTest(copy=copy, data=data):
+                rows = self.run_cdc(body.replace("DATA", data), extra=cell.replace("COPY", copy))
+                valid, = (r for r in rows if r["source"] == "top.v")
+                join = copy == "m" and data == "z"
+                self.assertEqual(valid["rule"], "Ac_cdc03" if join else "Ac_cdc01")
+                self.assertEqual("join=top.q[0]" in valid["rationale"], join)
+                if join:
+                    self.assertIn("roles=data,control", valid["rationale"])
+                    data_inputs = [r for r in rows if r["dest"] == "top.u.m"]
+                    self.assertEqual(len(data_inputs), 2)
+                    for row in data_inputs:
+                        self.assertEqual((row["sync_type"], row["rule"]), ("sync_cell", "Ac_cdc02"))
+                        self.assertIn("join=top.q", row["rationale"])
 
     def test_control_joins_data(self):
         case = self.pair("always_ff @(posedge clk_b) if (a2) q <= b2;")
@@ -255,6 +545,35 @@ assign q = |last;
                 self.assertEqual(row["category"], "INFO" if step == 1 else "CAUTION")
                 self.assertEqual("encoding=gray" in row["rationale"], step == 1)
 
+    def test_gray_encoder_requires_shared_reset_and_clock(self):
+        for reset, active, valid in (("negedge rst_n", "!rst_n", True),
+                                     ("negedge rst_copy_n", "!rst_copy_n", True),
+                                     ("posedge rst_inv", "rst_inv", True),
+                                     ("negedge rst_b_n", "!rst_b_n", False),
+                                     ("posedge rst_n", "rst_n", False)):
+            case = f"""
+logic [3:0] b, gray_q, first, last;
+wire rst_b_n = sel;
+wire rst_copy_n = rst_n;
+wire rst_inv;
+assign rst_inv = ~rst_n;
+always_ff @(posedge clk_b or negedge rst_n)
+    if (!rst_n) b <= 0; else b <= b + 1'b1;
+always_ff @(posedge clk_c or {reset})
+    if ({active}) gray_q <= 0; else gray_q <= b ^ (b >> 1);
+always_ff @(posedge clk_a) begin first <= gray_q; last <= first; end
+assign q = |last;
+"""
+            for extended in (False, True):
+                for clocks, sgdc in (("clk_b", ""), ("clk_c", self.shared), ("clk_c", self.separate)):
+                    with self.subTest(reset=reset, clocks=clocks, sgdc=sgdc, extended=extended):
+                        rows = self.run_cdc(case.replace("clk_c", clocks), sgdc=sgdc, extended=extended)
+                        row, = (c for c in rows if c["dest"] == "top.first")
+                        if valid and sgdc != self.separate:
+                            self.assertEqual(row["category"], "INFO")
+                        else:
+                            self.assertEqual(row["rule"], "Ac_cdc04")
+
     def test_hierarchy_feedback_and_short_chain(self):
         extra = """
 module receiver(input logic clk, input logic [1:0] lanes, output logic z);
@@ -294,6 +613,48 @@ always_ff @(posedge clk_b) begin first <= payload; q <= first[1]; end
         row, = self.run_cdc(case)
         self.assertEqual(row["category"], "INFO")
         self.assertIn("top.payload[1] -> top.first[1] -> top.q[0]", row["rationale"])
+
+    def test_shift_register_output_taps(self):
+        for decl, expr, bits in (
+                ('[2:0]', '{m[1:0],s}', (0, 1, 2)),
+                ('[2:0]', '{s,m[2:1]}', (2, 1, 0)),
+                ('[0:2]', '{m[1:2],s}', (2, 1, 0))):
+            for tap, category in ((f'm[{bits[0]}]', 'CAUTION'), (f'm[{bits[1]}]', 'INFO'),
+                                  (f'm[{bits[2]}]', 'INFO'), ('^m', 'CAUTION')):
+                for extended in (False, True):
+                    with self.subTest(decl=decl, expr=expr, tap=tap, extended=extended):
+                        row, = self.run_cdc(f"""
+logic s;
+logic {decl} m;
+always_ff @(posedge clk_a) s <= d;
+always_ff @(posedge clk_b) m <= {expr};
+assign q = {tap};
+""", extended=extended)
+                        self.assertEqual(row['category'], category)
+                        if category == 'CAUTION':
+                            self.assertEqual(row['rule'], 'Ac_cdc05')
+                            self.assertIn('top.q', row['rationale'])
+                        elif tap == f'm[{bits[2]}]':
+                            self.assertEqual(row['sync_stages'], 3)
+
+    def test_packed_struct_shift_must_link_each_stage(self):
+        for shift, tap, expected in (
+                ('{m.mid, m.head, s}', 'head', ('CAUTION', 'Ac_cdc05', 'two_ff')),
+                ('{m.mid, m.head, s}', 'tail', ('INFO', 'Ac_cdc01', 'three_ff')),
+                ('{s, m.tail, m.mid}', 'head', ('INFO', 'Ac_cdc01', 'three_ff')),
+                ('{m.head, m.mid, s}', 'tail', ('VIOLATION', 'Ac_cdc01', 'none')),
+                ('{m.mid, m.head ^ e, s}', 'tail', ('VIOLATION', 'Ac_cdc01', 'none'))):
+            for extended in (False, True):
+                with self.subTest(shift=shift, tap=tap, extended=extended):
+                    row, = self.run_cdc(f"""
+typedef struct packed {{logic tail, mid, head;}} pipe_t;
+logic s;
+pipe_t m;
+always_ff @(posedge clk_a) s <= d;
+always_ff @(posedge clk_b) m <= {shift};
+assign q = m.{tap};
+""", extended=extended)
+                    self.assertEqual((row['category'], row['rule'], row['sync_type']), expected)
 
     def test_memory_read_preserves_the_captured_lane(self):
         for source in ("logic [3:0] mem [2];", "logic [1:0][3:0] mem;"):

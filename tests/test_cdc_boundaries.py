@@ -122,6 +122,230 @@ always_ff @(posedge clk_a) y <= w;
                 rows = self.report(body.replace("MASK", mask))["crossings"]
                 self.assertEqual(any(r["rule"] == "Ac_cdc01" for r in rows), live, rows)
 
+    def test_memory_write_excludes_read_only_case(self):
+        ram = """
+module ram(input logic clk, req, we, addr, data, mask, output logic q);
+logic mem [2];
+always_ff @(posedge clk) if (req) begin
+    if (we) begin
+        if (mask) mem[addr] <= data;
+    end else q <= mem[addr];
+end
+endmodule
+module reader(output logic we);
+assign we = READ_WE;
+endmodule
+"""
+        body = """
+logic mode, cmd, rd, wr;
+always_ff @(posedge clk_a) begin
+    mode <= d[0]; cmd <= d[1]; rd <= d[2]; wr <= d[3];
+end
+logic req, we, addr, data;
+wire read_we;
+reader r(read_we);
+always_comb begin
+    req = 0; we = 0; addr = 0; data = 0;
+    case (mode)
+        0: begin req = sel; we = d[2]; addr = wr; data = d[1]; end
+        default: if (cmd) begin
+            req = rd; we = read_we; addr = rd; data = rd;
+        end
+    endcase
+end
+ram u(clk_b, req, we, ADDR, data, MASK, y[0]);
+"""
+        for extended in (False, True):
+            for read_we, addr, mask, live in (("1'b0", "addr", "sel", set()),
+                                               ("1'b1", "addr", "sel", {"cmd", "rd"}),
+                                               ("1'b0", "addr", "rd", {"rd"}),
+                                               ("1'b0", "sel ? addr : rd", "sel", {"rd"})):
+                with self.subTest(extended=extended, read_we=read_we, addr=addr, mask=mask):
+                    rows = self.report(body.replace("ADDR", addr).replace("MASK", mask),
+                                       extra=ram.replace("READ_WE", read_we), extended=extended)["crossings"]
+                    def sources(dest):
+                        return {r["source"].split(".")[-1] for r in rows
+                                if r["dest"] == "top.u." + dest and r["category"] == "VIOLATION"}
+                    self.assertEqual(sources("mem"), {"mode", "wr"} | live)
+                    self.assertIn("rd", sources("q"))
+
+    def test_memory_write_follows_packed_grant(self):
+        body = """
+logic rd, wr, grant;
+always_ff @(posedge clk_a) begin
+    rd <= d[0]; wr <= d[1]; grant <= d[2];
+end
+typedef struct packed {logic we, addr, data;} request_t;
+request_t req [2], bus;
+assign req[0] = {sel, wr, d[1]};
+assign req[1] = {READ_WE, rd, rd};
+wire [1:0] winner = {grant,d[3]};
+always_comb begin
+    bus = '0;
+    for (int i=0; i<2; i++) if (winner[i]) bus = req[i];
+end
+logic mem [2];
+always_ff @(posedge clk_b) if (bus.we) mem[bus.addr] <= bus.data;
+assign y = {mem[0],mem[1]};
+"""
+        for extended in (False, True):
+            for we in ("1'b0", "1'b1", "d[2]"):
+                with self.subTest(extended=extended, we=we):
+                    rows = self.report(body.replace("READ_WE", we), extended=extended)["crossings"]
+                    self.assertEqual({r["source"] for r in rows if r["dest"] == "top.mem" and r["category"] == "VIOLATION"},
+                                     {"top.wr", "top.grant"} | (set() if we == "1'b0" else {"top.rd"}))
+
+    def test_memory_write_with_two_possible_clients(self):
+        body = """
+logic rd, wr, flash, mode;
+always_ff @(posedge clk_a) begin
+    rd <= d[0]; wr <= d[1]; flash <= d[2]; mode <= d[3];
+end
+typedef struct packed {logic we, addr;} request_t;
+request_t rows [2], bus;
+assign rows[0] = {sel, wr};
+assign rows[1] = {READ_WE, rd};
+always_comb begin
+    bus = '0;
+    for (int i=0; i<2; i++) if (d[i]) bus = rows[i];
+end
+logic we, addr, req;
+always_comb begin
+    we = 0; addr = 0; req = 0;
+    case (mode)
+        0: begin req = d[2]; we = bus.we; addr = bus.addr; end
+        default: begin req = d[3]; we = FLASH_WE; addr = flash; end
+    endcase
+end
+logic mem [2];
+always_ff @(posedge clk_b) if (GUARD) mem[addr] <= DATA;
+assign y = {mem[0],mem[1]};
+"""
+        for extended in (False, True):
+            for we, flash, data, live in (("1'b0", "1", "sel", False), ("1'b1", "1", "sel", True),
+                                          ("1'b0", "1", "rd", True), ("1'b0", "1", "bus.addr", True),
+                                          ("1'b0", "0", "sel", False)):
+                rtl = body.replace("READ_WE", we).replace("FLASH_WE", flash).replace("DATA", data)
+                expected = {"top.wr", "top.mode"} | ({"top.rd"} if live else set())
+                if flash == "1":
+                    expected.add("top.flash")
+                for guard in ("req && we", "we && req"):
+                    with self.subTest(extended=extended, we=we, flash=flash, data=data, guard=guard):
+                        rows = self.report(rtl.replace("GUARD", guard), extended=extended)["crossings"]
+                        self.assertEqual({r["source"] for r in rows if r["dest"] == "top.mem"
+                                          and r["category"] == "VIOLATION"}, expected)
+
+    def test_memory_write_last_case_arm_survives_search_limit(self):
+        body = """
+logic rd, wr, last, we, addr;
+always_ff @(posedge clk_a) begin rd <= d[0]; wr <= d[1]; last <= d[2]; end
+always_comb begin
+    we = 0; addr = 0;
+    case (d)
+        ARMS
+        default: addr = rd;
+    endcase
+end
+logic mem [2];
+always_ff @(posedge clk_b) if (we) mem[addr] <= d[0];
+assign y = {mem[0],mem[1]};
+"""
+        for count in (8, 9):
+            arms = [f"{i}: begin we = sel; addr = wr; end" for i in range(count - 1)]
+            arms.append(f"{count - 1}: begin we = sel; addr = last; end")
+            rows = self.report(body.replace("ARMS", "\n".join(arms)))["crossings"]
+            sources = {r["source"] for r in rows if r["dest"] == "top.mem" and r["category"] == "VIOLATION"}
+            self.assertTrue({"top.wr", "top.last"} <= sources, sources)
+            if count == 8:
+                self.assertNotIn("top.rd", sources)
+
+    def test_memory_write_retains_earlier_loop_value(self):
+        # An earlier read-only request can supply data while the final
+        # request supplies the write enable and address.
+        body = """
+logic rd, wr;
+always_ff @(posedge clk_a) begin rd <= d[0]; wr <= d[1]; end
+logic [1:0] bus, rows [2];
+assign rows[0] = {1'b0, rd};
+assign rows[1] = {sel, wr};
+logic flag;
+always_comb begin
+    bus = '0; flag = '0;
+    for (int i=0; i<2; i++) if (d[i]) begin
+        bus = rows[i];
+        EARLY
+    end
+    FINAL
+end
+logic mem [2];
+always_ff @(posedge clk_b) if (bus[1]) mem[bus[0]] <= flag;
+assign y = {mem[0],mem[1]};
+"""
+        for extended in (False, True):
+            for early, final, live in (("if (i==0) flag = bus[0];", "", True), ("", "flag = bus[0];", False)):
+                with self.subTest(extended=extended, early=early):
+                    rows = self.report(body.replace("EARLY", early).replace("FINAL", final),
+                                       extended=extended)["crossings"]
+                    self.assertEqual({r["source"] for r in rows if r["dest"] == "top.mem" and r["category"] == "VIOLATION"},
+                                     {"top.wr"} | ({"top.rd"} if live else set()))
+
+    def test_memory_write_with_prefix_arbiter(self):
+        # The prefix loop revisits the same vector during bit tracing.
+        body = """
+logic rd, wr, request;
+always_ff @(posedge clk_a) begin
+    rd <= d[0]; wr <= d[1]; request <= d[2];
+end
+wire [1:0] requests = {request, d[3]};
+logic [1:0] prefix;
+always_comb begin
+    prefix[0] = requests[0];
+    for (int i=1; i<2; i++) prefix[i] = prefix[i-1] | requests[i];
+end
+wire [1:0] winner = prefix ^ {prefix[0], 1'b0};
+logic [1:0] packets [2], bus;
+assign packets[0] = {sel, wr};
+assign packets[1] = {1'b0, rd};
+always_comb begin
+    bus = '0;
+    for (int i=0; i<2; i++) if (winner[i]) bus = packets[i];
+end
+logic mem [2];
+always_ff @(posedge clk_b) begin
+    if (bus[1]) mem[bus[0]] <= d[1];
+    EXTRA
+end
+assign y = {mem[0],mem[1]};
+"""
+        for extended in (False, True):
+            for extra in ("", "if (sel) mem[sel] <= rd;"):
+                with self.subTest(extended=extended, extra=extra):
+                    rows = self.report(body.replace("EXTRA", extra), extended=extended)["crossings"]
+                    sources = {r["source"] for r in rows if r["dest"].startswith("top.mem")
+                               and r["category"] == "VIOLATION"}
+                    self.assertEqual(sources, {"top.wr", "top.request"} | ({"top.rd"} if extra else set()))
+
+    def test_memory_write_guard_and_address(self):
+        body = """
+logic s, q;
+always_ff @(posedge clk_a) s <= d[0];
+logic mem [2];
+wire addr = sel ? d[1] : s;
+always_ff @(posedge clk_b) if (sel || s) begin
+    if (WE) mem[addr] <= DATA;
+    else q <= mem[addr];
+end
+assign y = {q, mem[1]};
+"""
+        for extended in (False, True):
+            for we, data, live in (("sel", "d[2]", False), ("!sel", "d[2]", True),
+                                   ("d[1]", "d[2]", True), ("sel", "s", True)):
+                with self.subTest(extended=extended, we=we, data=data):
+                    rows = self.report(body.replace("WE", we).replace("DATA", data),
+                                       extended=extended)["crossings"]
+                    self.assertEqual({r["dest"] for r in rows if r["source"] == "top.s"},
+                                     {"top.q"} | ({"top.mem"} if live else set()))
+
     def test_masked_read_cannot_hide_live_memory_data(self):
         for decl in ("logic [3:0] mem [2];", "logic [1:0][3:0] mem;"):
             for data in ("mem[1][3]", "mem[sel][3]", "1'b0"):

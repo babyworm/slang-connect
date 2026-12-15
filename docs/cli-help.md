@@ -601,9 +601,9 @@ How stages are counted:
   selector, aside). Together they are the recognized pair, and stage 2 does
   not have to be a plain copy: it may be enabled (`if (en) q <= m;`), written
   in `case` items, or take only part of the capture flop (`q <= m[0]`). A
-  second flop that also reads another signal as data (`q <= {m, x}`) is not
-  stage 2, and without a stage 2 the crossing has no flop-chain
-  synchronizer.
+  second flop that also reads another signal as data (`q <= {m, x}`) or
+  uses the first stage to enable its own copy (`if (m) q <= m;`) cannot
+  establish a second stage.
 - The capture flop may feed other flops besides stage 2. Counting goes on,
   but the crossing becomes a CAUTION with `Ac_cdc05` (data used before the
   synchronizer chain completes).
@@ -700,9 +700,16 @@ Unknown keys, wrong types and bad frequencies are errors. A file that defines
 neither `clock_sources` nor `domain_groups` is an error. Groups match clocks
 by source name (the report's `Source` column): a YAML or SDC clock, a
 clock-named port, or a clock found only on a flop's event control (`aclk`).
-When two sources share a name, a group takes the first. A group overrides the
-relationship svlens infers; a name that matches no clock prints a warning
-and that name's pairs are ignored.
+Inferred dividers with the same leaf name use their full paths, such as
+`top.a.dq` and `top.b.dq`. For other duplicate names a YAML group takes
+the first match. An unmatched name produces a warning and its pairs are
+ignored.
+
+When a YAML output and an SDC or SGDC declaration target the same signal,
+the declaration supplies the report name. YAML groups can still use the
+output name. A primary clock without a period can use the YAML frequency.
+Check `Setup_clock` for conflicting periods. Explicit asynchronous pairs
+take precedence over related or exclusive pairs.
 
 **cdc-config** (`--cdc-config`): top-level `sync_cells` and
 `glitch_free_mux_cells` lists of module names. Any other key is an error.
@@ -720,13 +727,29 @@ crossing.
 
 For generated clocks, `get_clocks` selects an SDC declaration while
 `get_ports` and `get_pins` follow physical paths through transparent wiring.
-An invalid ratio or unsupported `-edges`, `-edge_shift` or `-master_clock`
-produces a warning and leaves the master and period unresolved.
+An invalid ratio, repeated source or ratio option, or unsupported
+`-edges`, `-edge_shift` or `-master_clock` leaves the master and period
+unresolved and produces a warning.
+
+Clock groups and clock-to-clock timing exceptions use the declared clock
+name before considering an inferred source of that name. Duplicate
+declarations remain ambiguous. Use literal indices in brace lists, for
+example `set_clock_groups -asynchronous -group {clk[0]} -group {clk[1]}`.
+A selector containing a wildcard or variable cannot establish a group.
+Only an unqualified `set_false_path -from [get_clocks A] -to [get_clocks B]`
+applies to the entire directed pair. A path filter such as `-through`
+limits the exception to a subset of paths.
 
 When multiple wrappers use the same internal clock wire, the clock tree
 can trace their input pins and simple aliases back to that wire. A clock
 declared on a pin takes precedence there. A shared mux output does not
 merge its input clocks or suppress clock-logic checks.
+Packed clock connections follow bit positions across different index
+ranges, constant slices and concatenations. A child clock port can share
+its name with a parent signal while using a different clock.
+If SDC groups declare the same pair both asynchronous and exclusive,
+asynchronous takes precedence in either order. Extended checks report
+the conflict as `Setup_constraint`.
 
 #### SGDC clock declarations
 
@@ -751,10 +774,14 @@ edges, periods and edge pairs match. Matching omissions count as equal.
 Different periods, phases or sampling edges leave a related crossing for
 review. Clocks without a shared domain stay independent even at equal
 periods. Physical sources stay separate in the clock inventory.
+Synchronizer stages, gate enables, reconvergence and reset-domain checks
+use the same criteria for distinct SGDC clocks. In particular, two different asynchronous resets
+can still produce an RDC finding inside a shared domain.
 
 A unique `-tag` supplies the report's source name. An explicit
 `sg_clock_group [-asynchronous] -group1 tags -group2 tags` takes precedence
-over a shared domain for pairs across the groups. Each side accepts one
+over a shared domain for pairs across the groups. A chain through a
+third clock cannot override that exception. Each side accepts one
 tag or a brace list. Missing, unknown or overlapping tags cause exit 255.
 
 There is no Tcl evaluation. Other commands produce warnings. No clock,

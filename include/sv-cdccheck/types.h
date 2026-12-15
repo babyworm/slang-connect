@@ -46,6 +46,7 @@ struct ClockSource {
     bool is_unsafe_comb_clock = false;
     enum class Declaration { Inferred, Sdc, Yaml, Sgdc };
     Declaration declaration = Declaration::Inferred;
+    std::string yaml_signal; // YAML group name retained when SDC names the same physical target
     std::string sgdc_domain;                             // explicit logical group, separate from the physical source
     std::optional<std::pair<double, double>> sgdc_edges; // rising, falling (ns)
 };
@@ -253,6 +254,8 @@ struct FFNode {
     // Unpacked memory reads use flattened offsets. Keep the storage span
     // separate from the width of a single sampled value.
     int storage_bits = 0;
+    // The sampled value depends on a top input without an intervening FF.
+    bool samples_input = false;
     int bitSpan() const { return storage_bits ? storage_bits : width; }
 };
 
@@ -318,6 +321,7 @@ struct FFEdge {
     bool mux_select = false;
     bool reconvergent = false;
     std::string operation;
+    bool bit_mapping_missing = false; // bit tracing ran but could not identify a captured lane
     bool indexed_write = false; // a runtime address selects the receiving storage
 };
 
@@ -438,6 +442,8 @@ struct ClockDatabase {
     ClockNet* addNet(std::unique_ptr<ClockNet> net);
     ClockDomain* findOrCreateDomain(ClockSource* source, Edge edge);
     ClockDomain* domainForSignal(const std::string& hier_path) const;
+    // A null entry is ambiguous even after preferring SDC/SGDC declarations.
+    std::unordered_map<std::string, ClockSource*> constraintSources() const;
     bool sameCaptureDomain(const ClockDomain& a, const ClockDomain& b) const;
     bool isAsynchronous(const ClockDomain* a, const ClockDomain* b) const;
     std::optional<DomainRelationship::Type> relationshipBetween(const ClockDomain* a,

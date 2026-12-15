@@ -71,6 +71,11 @@ public:
     /// pairs are skipped).
     std::vector<std::string> applyTo(ClockDatabase& clock_db) const;
 
+    // Sources must precede clock tracing. Groups can also name inferred
+    // clocks, so the CLI resolves them after FF classification.
+    void addSources(ClockDatabase& clock_db) const;
+    std::vector<std::string> applyGroups(ClockDatabase& clock_db) const;
+
     /// Parse "200MHz", "1.5 GHz", "32768Hz" into MHz; nullopt if malformed.
     static std::optional<double> parseFrequencyMHz(const std::string& text);
 

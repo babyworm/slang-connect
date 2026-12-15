@@ -107,10 +107,12 @@ module top(input logic clk_i, en, d, output logic same, other);
   always_ff @(posedge b) other <= src;
 endmodule
 """
-        rows = self.report(rtl, 2)
-        self.assertEqual(sorted((r["dest"], r["category"], r["rule"]) for r in rows),
-                         [("top.other", "VIOLATION", "Ac_cdc01"), ("top.same", "INFO", "Ac_cdc01"),
-                          ("top.second.clk_o", "CAUTION", "Ac_cdc10")])
+        # div_a is the first toggle output, so the second divider has a
+        # known clock. Its gated branch still has a different origin.
+        rows = self.report(rtl, 1)
+        self.assertEqual(sorted((r["dest"], r["category"], r["rule"], r["relationship"]) for r in rows),
+                         [("top.other", "VIOLATION", "Ac_cdc01", "asynchronous"),
+                          ("top.same", "INFO", "Ac_cdc01", "gated")])
         for row in rows:
             if row["source"] != "top.src":
                 continue

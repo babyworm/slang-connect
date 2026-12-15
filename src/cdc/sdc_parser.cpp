@@ -3,6 +3,7 @@
 #include <sstream>
 #include <algorithm>
 #include <cmath>
+#include <cctype>
 #include <regex>
 #include <string_view>
 #include <utility>
@@ -12,13 +13,36 @@ namespace sv_cdccheck {
 
 namespace {
 
-// Selector kind of a [get_ports x] / [get_pins x] / [get_nets x] token.
+bool isSelector(std::string_view token, std::string_view command) {
+    return token.starts_with(command) && token.ends_with(']') && token.size() > command.size() &&
+           std::isspace(static_cast<unsigned char>(token[command.size()]));
+}
+
 std::string selectorKind(const std::string& token) {
     for (const char* kind : {"ports", "pins", "nets"}) {
-        if (token.starts_with(std::string("[get_") + kind))
+        if (isSelector(token, std::string("[get_") + kind))
             return kind;
     }
     return {};
+}
+
+// Only literal numeric selects are part of a clock name. Never expand
+// wildcards or evaluate Tcl to turn a partial group into an exception.
+bool literalClockName(std::string_view name) {
+    if (name.empty() || name.starts_with('-') || name.starts_with('[') ||
+        name.find_first_of("*?$ {};\\\t\r\n\"") != std::string_view::npos)
+        return false;
+    for (size_t i = 0; i < name.size(); ++i) {
+        if (name[i] == ']')
+            return false;
+        if (name[i] != '[')
+            continue;
+        const auto end = name.find_first_not_of("0123456789", i + 1);
+        if (end == std::string_view::npos || end == i + 1 || name[end] != ']')
+            return false;
+        i = end;
+    }
+    return true;
 }
 
 std::optional<double> parsePositiveNumber(const std::string& text, bool allowZero = false) {
@@ -421,12 +445,20 @@ SdcGeneratedClockDef SdcParser::parseGeneratedClock(const std::vector<std::strin
                                                     std::vector<std::string>& problems) {
     SdcGeneratedClockDef def;
     bool invalid = false;
+    std::unordered_set<std::string> seen;
     for (size_t i = 1; i < tokens.size(); i++) {
+        const auto& key = tokens[i];
+        if (key == "-source" || key == "-divide_by" || key == "-multiply_by") {
+            if (!seen.insert(key).second || i + 1 == tokens.size()) {
+                invalid = true;
+                problems.push_back("missing value or repeated create_generated_clock " + key);
+            }
+        }
         if (tokens[i] == "-name" && i + 1 < tokens.size()) {
             def.name = tokens[++i];
         } else if (tokens[i] == "-source" && i + 1 < tokens.size()) {
             const auto& source = tokens[++i];
-            def.source_kind = source.starts_with("[get_clocks ") ? "clocks" : selectorKind(source);
+            def.source_kind = isSelector(source, "[get_clocks") ? "clocks" : selectorKind(source);
             def.source_clock = extractTarget(source);
         } else if ((tokens[i] == "-divide_by" || tokens[i] == "-multiply_by") && i + 1 < tokens.size()) {
             const std::string option = tokens[i];
@@ -464,8 +496,15 @@ SdcGeneratedClockDef SdcParser::parseGeneratedClock(const std::vector<std::strin
 std::optional<SdcClockGroup> SdcParser::parseClockGroups(const std::vector<std::string>& tokens) {
     SdcClockGroup group;
     group.type = SdcClockGroup::Type::Asynchronous; // default
+    bool relationshipGiven = false;
 
     for (size_t i = 1; i < tokens.size(); i++) {
+        if (tokens[i] == "-asynchronous" || tokens[i] == "-physically_exclusive" ||
+            tokens[i] == "-logically_exclusive") {
+            if (relationshipGiven)
+                return std::nullopt;
+            relationshipGiven = true;
+        }
         if (tokens[i] == "-asynchronous") {
             group.type = SdcClockGroup::Type::Asynchronous;
         } else if (tokens[i] == "-physically_exclusive") {
@@ -496,9 +535,9 @@ std::string SdcParser::extractTarget(const std::string& tcl_expr) {
     // [get_ports sys_clk] → "sys_clk"
     // [get_clocks {sys_clk}] → "sys_clk" (one braced name only)
     // [get_pins u_div/clk_out] → "u_div/clk_out"
-    static std::regex re(R"(\[get_(?:ports|pins|nets|clocks)\s+(\S+)\])");
+    static const std::regex re(R"(\[get_(?:ports|pins|nets|clocks)\s+(\S+)\s*\])");
     std::smatch match;
-    if (std::regex_search(tcl_expr, match, re)) {
+    if (std::regex_match(tcl_expr, match, re)) {
         std::string target = match[1].str();
         if (target.size() > 2 && target.front() == '{' && target.back() == '}' &&
             target.find_first_of(" \t\r\n", 1) == std::string::npos)
@@ -512,8 +551,8 @@ std::optional<std::vector<std::string>> SdcParser::parseClockGroupNames(const st
                                                                         bool& includeGenerated) {
     std::string inner = selector;
     includeGenerated = false;
-    constexpr std::string_view getClocks = "[get_clocks ";
-    if (inner.starts_with(getClocks) && inner.ends_with(']')) {
+    constexpr std::string_view getClocks = "[get_clocks";
+    if (isSelector(inner, getClocks)) {
         inner = inner.substr(getClocks.size(), inner.size() - getClocks.size() - 1);
         const auto first = inner.find_first_not_of(" \t");
         if (first == std::string::npos)
@@ -522,7 +561,8 @@ std::optional<std::vector<std::string>> SdcParser::parseClockGroupNames(const st
         inner = inner.substr(first, last - first + 1);
         constexpr std::string_view includeOption = "-include_generated_clocks";
         if (inner.starts_with(includeOption)) {
-            if (inner.size() <= includeOption.size() || inner[includeOption.size()] != ' ')
+            if (inner.size() <= includeOption.size() ||
+                !std::isspace(static_cast<unsigned char>(inner[includeOption.size()])))
                 return std::nullopt;
             inner = inner.substr(includeOption.size() + 1);
             const auto nameStart = inner.find_first_not_of(" \t");
@@ -531,8 +571,6 @@ std::optional<std::vector<std::string>> SdcParser::parseClockGroupNames(const st
             inner.erase(0, nameStart);
             includeGenerated = true;
         }
-    } else if (inner.find_first_of("[]") != std::string::npos) {
-        return std::nullopt;
     }
 
     const bool braced = inner.size() >= 2 && inner.front() == '{' && inner.back() == '}';
@@ -546,7 +584,7 @@ std::optional<std::vector<std::string>> SdcParser::parseClockGroupNames(const st
     std::istringstream iss(inner);
     std::string token;
     while (iss >> token) {
-        if (token.find_first_of("*?$[]{};\\") != std::string::npos || token.starts_with('-'))
+        if (!literalClockName(token))
             return std::nullopt;
         result.push_back(token);
     }
@@ -557,21 +595,19 @@ std::optional<std::vector<std::string>> SdcParser::parseClockGroupNames(const st
 
 SdcFalsePath SdcParser::parseSetFalsePath(const std::vector<std::string>& tokens) {
     SdcFalsePath fp;
-    bool fromClock = false;
-    bool toClock = false;
-    for (size_t i = 1; i < tokens.size(); i++) {
-        if (tokens[i] == "-from" && i + 1 < tokens.size()) {
-            const auto& target = tokens[++i];
-            fp.from = extractTarget(target);
-            fromClock = target.starts_with("[get_clocks ");
-        } else if (tokens[i] == "-to" && i + 1 < tokens.size()) {
-            const auto& target = tokens[++i];
-            fp.to = extractTarget(target);
-            toClock = target.starts_with("[get_clocks ");
+    bool exact = true;
+    for (size_t i = 1; i < tokens.size(); ++i) {
+        if ((tokens[i] != "-from" && tokens[i] != "-to") || i + 1 == tokens.size()) {
+            exact = false;
+            continue;
         }
+        auto& name = tokens[i] == "-from" ? fp.from : fp.to;
+        const auto& target = tokens[++i];
+        if (!name.empty() || !isSelector(target, "[get_clocks"))
+            exact = false;
+        name = extractTarget(target);
     }
-    fp.clock_to_clock = fromClock && toClock && !fp.from.empty() && !fp.to.empty() &&
-                        fp.from.find('[') == std::string::npos && fp.to.find('[') == std::string::npos;
+    fp.clock_to_clock = exact && literalClockName(fp.from) && literalClockName(fp.to);
     return fp;
 }
 
@@ -581,10 +617,10 @@ std::optional<SdcMaxDelay> SdcParser::parseSetMaxDelay(const std::vector<std::st
     bool haveFrom = false;
     bool haveTo = false;
     auto clockName = [&](const std::string& selector) -> std::optional<std::string> {
-        if (!selector.starts_with("[get_clocks "))
+        if (!isSelector(selector, "[get_clocks"))
             return std::nullopt;
         auto name = extractTarget(selector);
-        if (name.empty() || name.find_first_of("*?$[]{}") != std::string::npos)
+        if (!literalClockName(name))
             return std::nullopt;
         return name;
     };

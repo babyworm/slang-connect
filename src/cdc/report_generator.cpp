@@ -402,6 +402,22 @@ ClockDomain* ClockDatabase::domainForSignal(const std::string& hier_path) const 
     return nullptr;
 }
 
+std::unordered_map<std::string, ClockSource*> ClockDatabase::constraintSources() const {
+    // Clock names in constraints occupy a separate namespace from RTL ports.
+    // Fall back to a unique design clock only when no declaration owns the name.
+    std::unordered_map<std::string, ClockSource*> declared, fallback;
+    for (const auto& source : sources) {
+        const auto kind = source->declaration;
+        auto& names =
+            kind == ClockSource::Declaration::Sdc || kind == ClockSource::Declaration::Sgdc ? declared : fallback;
+        auto [it, inserted] = names.emplace(source->name, source.get());
+        if (!inserted)
+            it->second = nullptr;
+    }
+    declared.merge(fallback);
+    return declared;
+}
+
 bool ClockDatabase::sameCaptureDomain(const ClockDomain& a, const ClockDomain& b) const {
     if (a.isSameDomain(b))
         return true;
@@ -430,13 +446,22 @@ std::optional<DomainRelationship::Type> ClockDatabase::relationshipBetween(const
     if (a->source == b->source)
         return DomainRelationship::Type::SameSource;
 
-    for (auto& rel : relationships) {
+    // Keep conflicting declarations for Setup_constraint, but never let
+    // an exclusive group hide an explicit asynchronous crossing.
+    std::optional<DomainRelationship::Type> match;
+    for (const auto& rel : relationships) {
         if ((rel.a == a->source && rel.b == b->source) ||
             (rel.a == b->source && rel.b == a->source)) {
-            return rel.relationship;
+            // Explicit YAML relationships precede any inferred fallback.
+            if (rel.inferred)
+                return match.value_or(rel.relationship);
+            if (rel.relationship == DomainRelationship::Type::Asynchronous)
+                return rel.relationship;
+            if (!match)
+                match = rel.relationship;
         }
     }
-    return std::nullopt;
+    return match;
 }
 
 bool ClockDatabase::isSdcDeclaredRelationship(const ClockDomain* a, const ClockDomain* b) const {

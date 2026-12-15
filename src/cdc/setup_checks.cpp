@@ -74,13 +74,20 @@ struct Setup {
         }
         std::set<std::pair<std::string, std::string>> pairs;
         std::set<std::string> clocks;
-        for (const auto& src : db.sources)
+        for (const auto& src : db.sources) {
             clocks.insert(src->name);
+            if (!src->yaml_signal.empty())
+                clocks.insert(src->yaml_signal);
+        }
+        const auto selected = db.constraintSources();
         for (const auto& edge : edges) {
             if (!edge.source || !edge.dest || !edge.source->domain || !edge.dest->domain ||
                 !edge.source->domain->source || !edge.dest->domain->source || edge.source->domain == edge.dest->domain)
                 continue;
-            pairs.emplace(edge.source->domain->source->name, edge.dest->domain->source->name);
+            const auto* from = edge.source->domain->source;
+            const auto* to = edge.dest->domain->source;
+            if (selected.at(from->name) == from && selected.at(to->name) == to)
+                pairs.emplace(from->name, to->name);
         }
         if (inputs.sdc) {
             const auto& sdc = *inputs.sdc;
@@ -116,6 +123,12 @@ struct Setup {
                 else if (!pairs.contains({md.from, md.to}))
                     note("Setup_constraint", md.from, md.to, "No directed FF crossing matches this max delay.");
             }
+            if (sdc.skipped_clock_groups)
+                note("Setup_constraint", "SDC", "clock groups",
+                     std::to_string(sdc.skipped_clock_groups) + " unsupported or conflicting clock group commands.");
+            if (sdc.skipped_max_delays)
+                note("Setup_constraint", "SDC", "max delay",
+                     std::to_string(sdc.skipped_max_delays) + " unsupported or invalid max delay commands.");
             for (const auto& warn : sdc.warnings)
                 note("Setup_constraint", sdc.sgdc ? "SGDC" : "SDC", std::to_string(warn.line), warn.message);
         }
@@ -123,8 +136,13 @@ struct Setup {
             const auto& yaml = inputs.clockYaml->getConfig();
             for (const auto& src : yaml.clock_sources)
                 for (const auto& out : src.outputs)
-                    if (const auto mhz = ClockYamlParser::parseFrequencyMHz(out.frequency))
-                        period(out.signal, 1000.0 / *mhz);
+                    if (const auto mhz = ClockYamlParser::parseFrequencyMHz(out.frequency)) {
+                        auto target = out.signal;
+                        for (const auto& clock : db.sources)
+                            if (clock->yaml_signal == out.signal)
+                                target = clock->origin_signal;
+                        period(target, 1000.0 / *mhz);
+                    }
             for (const auto& dg : yaml.domain_groups)
                 for (const auto& group : dg.groups)
                     for (const auto& name : group)
@@ -158,8 +176,11 @@ void checkSetup(slang::ast::Compilation& compilation, const CdcInputs& inputs, c
         if (!node || !node->domain)
             continue;
         for (const auto* source = node->domain->source; source && used.insert(source->name).second;
-             source = source->master)
+             source = source->master) {
             used.insert(source->origin_signal);
+            if (!source->yaml_signal.empty())
+                used.insert(source->yaml_signal);
+        }
     }
     if (inputs.clockYaml) {
         for (const auto& source : inputs.clockYaml->getConfig().clock_sources)
