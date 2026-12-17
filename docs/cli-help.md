@@ -606,7 +606,8 @@ How stages are counted:
   establish a second stage.
 - The capture flop may feed other flops besides stage 2. Counting goes on,
   but the crossing becomes a CAUTION with `Ac_cdc05` (data used before the
-  synchronizer chain completes).
+  synchronizer chain completes). `--no-check-clock-mux` does not turn this
+  CAUTION off; it disables only the clock-mux use of `Ac_cdc05` below.
 - From stage 3 on, a flop counts only when it is fed directly by the
   previous stage, with no logic in between, at the same width, the previous
   stage drives no other flop, and the flop is a plain copy of it. A plain

@@ -347,6 +347,9 @@ Key options (the full list is in `svlens help cdc`; the rules behind them in
 - `--glitch-free-mux-cell <module>` clears `Ac_cdc05` for that clock-mux
   module. `Ac_cdc05` flags run-time `sel ? a : b` clock muxes, including inside
   child modules; selects fixed at elaboration (parameters) are not flagged.
+  `Ac_cdc05` also marks a CAUTION crossing whose capture flop feeds flops
+  other than its second stage; `--no-check-clock-mux` turns off only the
+  clock-mux check, not that CAUTION.
 - `--sdc`, `--sgdc`, `--clock-yaml`, `--waiver` and `--cdc-config` must exist, be files
   and parse, else the run stops with exit 255. An empty `--sgdc`, `--waiver` or
   `--clock-yaml` is an error (write `waivers: []` to waive nothing); an empty
