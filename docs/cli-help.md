@@ -804,7 +804,8 @@ are elaborated, but their flops, clocks and crossings are not reported.
 
 Defaults: output directory `./metrics_reports`, `--format json`
 (`json | md | all`; `both` is an alias of `all`). `metrics_report.md` has a
-Baseline Diff section when `--baseline` is given. `--emit-cones` and
+Baseline Diff section when `--baseline` is given, with a "Baseline warnings"
+list when the baseline warnings below apply. `--emit-cones` and
 `--emit-raw-graph` detail is written only to `metrics_report.json`; with
 `--format md` the tool warns. `-q` prints only the summary lines; the
 reports are still written.
@@ -849,7 +850,9 @@ a `--baseline`.
   another report version is compared with a warning: cone rules can change
   between versions, so a delta can come from the tool. A baseline that does
   not record one of those options (written before svlens recorded them) is
-  compared with a warning naming the options it cannot check.
+  compared with a warning naming the options it cannot check. Both reports
+  keep these warnings: `baseline_diff.warnings` in the JSON (`[]` when there
+  are none) and a "Baseline warnings" list in the Markdown.
 - Cone semantics changed in v0.4.0; regenerate baselines written by earlier
   versions before gating on them. Roots fed by calls that are not inlined
   (interface subroutines, tasks) now count the signals those bodies read, so

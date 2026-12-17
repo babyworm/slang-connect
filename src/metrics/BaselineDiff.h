@@ -9,7 +9,7 @@
 namespace metrics {
 
 // metrics_report.json format version written by this svlens.
-inline constexpr const char* kReportVersion = "1.2";
+inline constexpr const char* kReportVersion = "1.3";
 
 // Per-root numbers that the baseline comparison looks at. Roots are matched
 // on (root_kind, root_id); repeated keys are paired in report order.
@@ -96,6 +96,7 @@ struct BaselineDiffResult {
     uint32_t new_roots = 0;
     uint32_t removed_roots = 0;
     std::vector<RootDiff> root_diffs; // current roots in order, then removed roots
+    std::vector<std::string> warnings; // baselineWarnings(), also printed to stderr
 };
 
 BaselineDiffResult computeBaselineDiff(const BaselineReport& baseline, const std::vector<RootMetrics>& currentRoots);

@@ -142,7 +142,7 @@ metrics_norm = {'enabled', 'lane_min_width', 'groups'}
 assert metrics_top.issubset(metrics.keys()), f"metrics top keys: {metrics.keys()}"
 assert metrics_summary.issubset(metrics['summary'].keys()), f"metrics summary: {metrics['summary'].keys()}"
 assert metrics_analysis.issubset(metrics['analysis'].keys()), f"metrics analysis: {metrics['analysis'].keys()}"
-assert metrics['version'] == '1.2', f"schema version: {metrics['version']}"
+assert metrics['version'] == '1.3', f"schema version: {metrics['version']}"
 assert 'tool_version' in metrics, 'missing tool_version field'
 assert metrics['top'] == 'simple_cone', metrics['top']
 assert isinstance(metrics['roots'], list), type(metrics['roots'])
