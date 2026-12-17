@@ -33,6 +33,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <tuple>
@@ -880,9 +881,18 @@ struct Driver {
     bool loop = false;
 };
 
+// A net's drivers by their lowest bit, and the highest bit any of them up to
+// each place reaches: a read of a few bits of a net that a generate loop
+// writes bit by bit finds its drivers without scanning every entry's.
+struct DriverIndex {
+    std::vector<uint32_t> order; // positions in the net's driver list
+    std::vector<int64_t> reach;
+};
+
 // Facts about one instance that do not depend on its hierarchical path.
 struct InstanceFacts {
     std::unordered_map<const slang::ast::Symbol*, std::vector<Driver>> drivers;
+    std::unordered_map<const slang::ast::Symbol*, DriverIndex> driver_index;
     // Input port (its net or variable) -> its connection in the instantiating scope.
     std::unordered_map<const slang::ast::Symbol*, const slang::ast::Expression*> inputs;
     // The body and its generate blocks -> path below the instance, and back.
@@ -1089,7 +1099,33 @@ InstanceFacts collectInstanceFacts(const slang::ast::InstanceSymbol& inst) {
             facts.inputs.emplace(port.internalSymbol, expr);
     }
     collectScopeFacts(inst.body, "", facts);
+    for (const auto& [symbol, drivers] : facts.drivers) {
+        auto& index = facts.driver_index[symbol];
+        index.order.resize(drivers.size());
+        std::iota(index.order.begin(), index.order.end(), 0u);
+        std::ranges::stable_sort(index.order, {}, [&](uint32_t i) { return drivers[i].target.lo; });
+        int64_t reach = std::numeric_limits<int64_t>::min();
+        for (const auto i : index.order)
+            index.reach.push_back(reach = std::max(reach, drivers[i].target.hi));
+    }
     return facts;
+}
+
+// The drivers of any of `bits`, in the order they were collected.
+std::vector<const Driver*> driversOf(const std::vector<Driver>& drivers, const DriverIndex& index,
+                                     const BitRange& bits) {
+    std::vector<uint32_t> found;
+    // Every driver before `i` ends at or below bits.lo.
+    for (auto i = size_t(std::ranges::partition_point(index.reach, [&](int64_t hi) { return hi <= bits.lo; }) -
+                         index.reach.begin());
+         i < index.order.size() && drivers[index.order[i]].target.lo < bits.hi; ++i)
+        if (!intersect(bits, drivers[index.order[i]].target).empty())
+            found.push_back(index.order[i]);
+    std::ranges::sort(found);
+    std::vector<const Driver*> active;
+    for (const auto i : found)
+        active.push_back(&drivers[i]);
+    return active;
 }
 
 // In extended mode, retain both ends of a route. The output offsets here
@@ -2026,10 +2062,7 @@ private:
         // A driven net takes the drivers of the bits read: child outputs,
         // assigns and combinational writes.
         if (const auto drivers = facts.drivers.find(&symbol); drivers != facts.drivers.end()) {
-            std::vector<const Driver*> active;
-            for (const auto& driver : drivers->second)
-                if (!intersect(bits, driver.target).empty())
-                    active.push_back(&driver);
+            const auto active = driversOf(drivers->second, facts.driver_index.at(&symbol), bits);
             for (const auto* driver : active) {
                 if (!driver->flop_path.empty()) {
                     if (const auto it = output_map_.find(frame.path + driver->flop_path);
