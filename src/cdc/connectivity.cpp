@@ -716,8 +716,10 @@ void collectReads(const slang::ast::Expression& expr, std::vector<SignalBits>& r
             if (arg)
                 collectReads(*arg, reads);
         const auto body = reads.size();
-        for (const auto* read : subroutineReads(call))
-            collectReads(*read, reads);
+        for (const auto& read : subroutineReads(call)) {
+            const FixedIndices fixed(read.fixed);
+            collectReads(*read.expr, reads);
+        }
         for (auto i = body; i < reads.size(); ++i)
             reads[i].in_body = true;
         return;

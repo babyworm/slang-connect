@@ -19,8 +19,12 @@
 #include "slang/ast/types/Type.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
+#include <memory>
 #include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace sv_cdccheck {
 
@@ -147,25 +151,50 @@ bool moduleSubroutine(const slang::ast::SubroutineSymbol& sub) {
     return false;
 }
 
-class SubroutineBodyReads : public slang::ast::ASTVisitor<SubroutineBodyReads, true, true> {
-public:
-    std::vector<const slang::ast::Expression*> reads;
+const slang::ast::SubroutineSymbol* moduleCallee(const slang::ast::CallExpression& call) {
+    if (call.isSystemCall())
+        return nullptr;
+    const auto* sub = std::get<0>(call.subroutine);
+    return sub && moduleSubroutine(*sub) ? sub : nullptr;
+}
 
-    void enter(const slang::ast::CallExpression& call) {
-        if (call.isSystemCall())
-            return;
-        const auto* sub = std::get<0>(call.subroutine);
-        if (!sub || !moduleSubroutine(*sub) || std::find(entered_.begin(), entered_.end(), sub) != entered_.end())
-            return;
-        entered_.push_back(sub);
-        sub->getBody().visit(*this);
-    }
+// What one subroutine body reads by itself, whatever the call's arguments:
+// its reads of module signals and the module subroutines it calls.
+struct BodySummary {
+    struct Read {
+        const slang::ast::Expression* expr;                 // with its selects
+        const slang::ast::Expression* base;                 // what it selects from
+        std::vector<const slang::ast::Expression*> indices; // its dynamic indices
+    };
+    std::vector<Read> reads;
+    std::vector<const slang::ast::CallExpression*> calls;
+    std::vector<const slang::ast::ValueSymbol*> written; // variables and formals the body writes
+};
+
+class BodySummarizer : public slang::ast::ASTVisitor<BodySummarizer, true, true> {
+public:
+    BodySummary summary;
 
     void handle(const slang::ast::CallExpression& call) {
         for (const auto* arg : callReads(call))
             if (arg)
                 arg->visit(*this);
-        enter(call);
+        const auto* sub = call.isSystemCall() ? nullptr : std::get<0>(call.subroutine);
+        if (sub) {
+            const auto formals = sub->getArguments();
+            for (size_t i = 0; i < formals.size() && i < call.arguments().size(); ++i)
+                if (formals[i]->direction != slang::ast::ArgumentDirection::In && call.arguments()[i])
+                    written(*call.arguments()[i]);
+        }
+        if (moduleCallee(call))
+            summary.calls.push_back(&call);
+    }
+    void handle(const slang::ast::UnaryExpression& expr) {
+        using UO = slang::ast::UnaryOperator;
+        if (expr.op == UO::Preincrement || expr.op == UO::Predecrement || expr.op == UO::Postincrement ||
+            expr.op == UO::Postdecrement)
+            written(expr.operand());
+        visitDefault(expr);
     }
     void handle(const slang::ast::VariableDeclStatement& decl) {
         if (const auto* init = decl.symbol.getInitializer())
@@ -174,6 +203,7 @@ public:
     void handle(const slang::ast::AssignmentExpression& assign) {
         // A written target is no read, but its dynamic index is, and
         // `x += y` reads x.
+        written(assign.left());
         if (assign.isCompound())
             assign.left().visit(*this);
         else
@@ -186,7 +216,6 @@ public:
     void handle(const slang::ast::ElementSelectExpression& expr) { read(expr); }
     void handle(const slang::ast::RangeSelectExpression& expr) { read(expr); }
 
-private:
     // What a select or member chain selects from; its dynamic indices,
     // which may read locals, go to `indices`.
     static const slang::ast::Expression& chainBase(const slang::ast::Expression& expr,
@@ -213,6 +242,22 @@ private:
         }
     }
 
+private:
+    void written(const slang::ast::Expression& target) {
+        using EK = slang::ast::ExpressionKind;
+        if (const auto* assign = target.as_if<slang::ast::AssignmentExpression>())
+            return written(assign->left());
+        if (target.kind == EK::Concatenation) {
+            for (const auto* operand : target.as<slang::ast::ConcatenationExpression>().operands())
+                if (operand)
+                    written(*operand);
+            return;
+        }
+        std::vector<const slang::ast::Expression*> indices;
+        if (const auto* ref = chainBase(target, indices).as_if<slang::ast::NamedValueExpression>())
+            summary.written.push_back(&ref->symbol);
+    }
+
     void writeIndices(const slang::ast::Expression& target) {
         if (target.kind == slang::ast::ExpressionKind::Concatenation) {
             for (const auto* operand : target.as<slang::ast::ConcatenationExpression>().operands())
@@ -226,31 +271,213 @@ private:
             index->visit(*this);
     }
 
-    // A read of a module signal keeps its constant selects, so it names the
-    // same bits a direct read would; behind a dynamic index it reads all of
-    // the signal, and the index is read on its own, as it may be a local.
+    // A read of a module signal is kept with its selects; its dynamic
+    // indices are read on their own too, as they may read module signals.
     void read(const slang::ast::Expression& expr) {
         using EK = slang::ast::ExpressionKind;
         std::vector<const slang::ast::Expression*> indices;
         const auto& base = chainBase(expr, indices);
         if (base.kind == EK::HierarchicalValue ||
-            (base.kind == EK::NamedValue && instanceSignal(base.as<slang::ast::NamedValueExpression>().symbol)))
-            reads.push_back(indices.empty() ? &expr : &base);
-        else if (base.kind != EK::NamedValue)
+            (base.kind == EK::NamedValue && instanceSignal(base.as<slang::ast::NamedValueExpression>().symbol))) {
+            // The same bits read again add nothing.
+            if (!indices.empty() || seen_.insert(readKey(expr)).second)
+                summary.reads.push_back({&expr, &base, indices});
+        } else if (base.kind != EK::NamedValue)
             base.visit(*this);
         for (const auto* index : indices)
             index->visit(*this);
     }
 
-    std::vector<const slang::ast::SubroutineSymbol*> entered_;
+    // The signal a read with constant selects names, and the selects.
+    static std::string readKey(const slang::ast::Expression& expr) {
+        using EK = slang::ast::ExpressionKind;
+        std::string key;
+        const auto* part = &expr;
+        for (;;) {
+            if (const auto* member = part->as_if<slang::ast::MemberAccessExpression>()) {
+                key += "." + std::string(member->member.name);
+                part = &member->value();
+            } else if (const auto* element = part->as_if<slang::ast::ElementSelectExpression>()) {
+                key += "[" + element->selector().getConstant()->toString() + "]";
+                part = &element->value();
+            } else if (const auto* range = part->as_if<slang::ast::RangeSelectExpression>()) {
+                key += "[" + range->left().getConstant()->toString() + ":" + range->right().getConstant()->toString() +
+                       std::to_string(int(range->getSelectionKind())) + "]";
+                part = &range->value();
+            } else {
+                break;
+            }
+        }
+        const auto& symbol = part->as<slang::ast::ValueExpressionBase>().symbol;
+        return std::to_string(reinterpret_cast<uintptr_t>(&symbol)) + (part->kind == EK::HierarchicalValue ? "h" : "") +
+               key;
+    }
+
+    std::unordered_set<std::string> seen_;
 };
 
 } // namespace
 
-std::vector<const slang::ast::Expression*> subroutineReads(const slang::ast::CallExpression& call) {
-    SubroutineBodyReads walk;
-    walk.enter(call);
-    return std::move(walk.reads);
+struct SubroutineReadsCacheData {
+    std::unordered_map<const slang::ast::SubroutineSymbol*, BodySummary> summaries;
+    std::unordered_map<const slang::ast::CallExpression*, std::vector<BodyRead>> calls;
+};
+
+namespace {
+
+thread_local SubroutineReadsCacheData* g_subroutine_cache = nullptr;
+thread_local std::span<const FixedIndex> g_fixed_indices;
+
+const BodySummary& summaryOf(const slang::ast::SubroutineSymbol& sub, BodySummary& uncached) {
+    auto summarize = [&](BodySummary& into) {
+        BodySummarizer summarizer;
+        sub.getBody().visit(summarizer);
+        into = std::move(summarizer.summary);
+    };
+    if (!g_subroutine_cache) {
+        summarize(uncached);
+        return uncached;
+    }
+    auto [it, fresh] = g_subroutine_cache->summaries.try_emplace(&sub);
+    if (fresh)
+        summarize(it->second);
+    return it->second;
+}
+
+// The input arguments of a call whose values are constant there.
+using Bindings = std::vector<std::pair<const slang::ast::ValueSymbol*, slang::ConstantValue>>;
+
+// The value of `expr` with `bindings` holding the arguments it may read;
+// nullopt when it is not constant.
+std::optional<slang::ConstantValue> constantValue(const slang::ast::Expression& expr, const Bindings& bindings,
+                                                  const slang::ast::Scope& scope) {
+    if (const auto* value = expr.getConstant())
+        return *value;
+    slang::ast::EvalContext context(slang::ast::ASTContext(scope, slang::ast::LookupLocation::max));
+    context.pushEmptyFrame();
+    for (const auto& [formal, value] : bindings)
+        context.createLocal(formal, value);
+    auto value = expr.eval(context);
+    if (!value)
+        return std::nullopt;
+    return value;
+}
+
+Bindings bindArguments(const slang::ast::CallExpression& call, const slang::ast::SubroutineSymbol& callee,
+                       const Bindings& outer, const slang::ast::Scope& scope) {
+    Bindings bindings;
+    const auto formals = callee.getArguments();
+    const auto actuals = call.arguments();
+    for (size_t i = 0; i < formals.size() && i < actuals.size(); ++i)
+        if (formals[i]->direction == slang::ast::ArgumentDirection::In && actuals[i])
+            if (auto value = constantValue(*actuals[i], outer, scope))
+                bindings.emplace_back(formals[i], std::move(*value));
+    return bindings;
+}
+
+struct Expansion {
+    std::vector<const slang::ast::SubroutineSymbol*> active; // being expanded, to see recursion
+    std::unordered_set<std::string> done;                    // (subroutine, bindings) expanded
+};
+
+// Whether every select of `expr` names bits in range with `fixed` indices.
+bool selectsResolve(const slang::ast::Expression& expr, std::span<const FixedIndex> fixed) {
+    using EK = slang::ast::ExpressionKind;
+    const FixedIndices scope(fixed);
+    for (const auto* part = &expr;;) {
+        if (part->kind == EK::MemberAccess) {
+            part = &part->as<slang::ast::MemberAccessExpression>().value();
+            continue;
+        }
+        if (part->kind != EK::ElementSelect && part->kind != EK::RangeSelect)
+            return true;
+        const auto& value = part->kind == EK::ElementSelect ? part->as<slang::ast::ElementSelectExpression>().value()
+                                                            : part->as<slang::ast::RangeSelectExpression>().value();
+        if (!selectedIndices(*part, value))
+            return false;
+        part = &value;
+    }
+}
+
+// The body reads of `sub` called with `bindings`, and of the subroutines it
+// calls. An index the bindings fix keeps the bits it selects.
+void expand(const slang::ast::SubroutineSymbol& sub, Bindings bindings, std::vector<BodyRead>& out, Expansion& state) {
+    // Past this many distinct expansions, arguments no longer make one.
+    constexpr size_t kMaxExpansions = 4096;
+    BodySummary uncached;
+    const auto& summary = summaryOf(sub, uncached);
+    // A formal the body writes does not keep the call's value at its reads.
+    std::erase_if(bindings, [&](const auto& binding) {
+        return std::find(summary.written.begin(), summary.written.end(), binding.first) != summary.written.end();
+    });
+    // A recursive call is expanded once, with no argument fixed.
+    const bool recursive = std::find(state.active.begin(), state.active.end(), &sub) != state.active.end();
+    const bool bound = !recursive && !bindings.empty() && state.done.size() < kMaxExpansions;
+    std::string key = std::to_string(reinterpret_cast<uintptr_t>(&sub));
+    if (bound)
+        for (const auto& [formal, value] : bindings)
+            key += '|' + std::to_string(reinterpret_cast<uintptr_t>(formal)) + '=' + value.toString();
+    if (!state.done.insert(std::move(key)).second)
+        return;
+    for (const auto& read : summary.reads) {
+        std::vector<FixedIndex> fixed;
+        for (const auto* index : bound ? read.indices : std::vector<const slang::ast::Expression*>{}) {
+            const auto value = constantValue(*index, bindings, sub);
+            const auto number = value && value->isInteger() && !value->integer().hasUnknown()
+                                    ? value->integer().as<int32_t>()
+                                    : std::nullopt;
+            if (!number)
+                break;
+            fixed.emplace_back(index, *number);
+        }
+        if (fixed.size() == read.indices.size() && selectsResolve(*read.expr, fixed))
+            out.push_back({read.expr, std::move(fixed)});
+        else
+            out.push_back({read.base, {}});
+    }
+    state.active.push_back(&sub);
+    for (const auto* call : summary.calls) {
+        const auto& callee = *std::get<0>(call->subroutine);
+        expand(callee, bound ? bindArguments(*call, callee, bindings, sub) : Bindings{}, out, state);
+    }
+    state.active.pop_back();
+}
+
+} // namespace
+
+FixedIndices::FixedIndices(std::span<const FixedIndex> fixed) : saved_(g_fixed_indices) {
+    g_fixed_indices = fixed;
+}
+FixedIndices::~FixedIndices() {
+    g_fixed_indices = saved_;
+}
+
+SubroutineReadsCache::SubroutineReadsCache()
+    : data_(std::make_unique<SubroutineReadsCacheData>()), saved_(g_subroutine_cache) {
+    g_subroutine_cache = data_.get();
+}
+SubroutineReadsCache::~SubroutineReadsCache() {
+    g_subroutine_cache = saved_;
+}
+
+std::vector<BodyRead> subroutineReads(const slang::ast::CallExpression& call) {
+    if (g_subroutine_cache)
+        if (const auto it = g_subroutine_cache->calls.find(&call); it != g_subroutine_cache->calls.end())
+            return it->second;
+    std::vector<BodyRead> reads;
+    if (const auto* sub = moduleCallee(call)) {
+        BodySummary uncached;
+        const auto& summary = summaryOf(*sub, uncached);
+        // Arguments matter only to fix an index here or in a callee.
+        const bool indexed =
+            !summary.calls.empty() || std::any_of(summary.reads.begin(), summary.reads.end(),
+                                                  [](const auto& read) { return !read.indices.empty(); });
+        Expansion state;
+        expand(*sub, indexed ? bindArguments(call, *sub, {}, *sub) : Bindings{}, reads, state);
+    }
+    if (g_subroutine_cache)
+        g_subroutine_cache->calls.emplace(&call, reads);
+    return reads;
 }
 
 std::span<const slang::ast::Expression* const> positionalOperands(const slang::ast::Expression& expr) {
@@ -379,8 +606,8 @@ void collectReferencedSignals(const slang::ast::Expression& expr,
             for (const auto* arg : callReads(call))
                 if (arg)
                     collectReferencedSignals(*arg, signals);
-            for (const auto* read : subroutineReads(call))
-                collectReferencedSignals(*read, signals);
+            for (const auto& read : subroutineReads(call))
+                collectReferencedSignals(*read.expr, signals);
             return;
         }
         default:
@@ -814,6 +1041,9 @@ std::optional<slang::ConstantRange> selectedIndices(const slang::ast::Expression
     }
     const auto range = value.type->getFixedRange();
     auto index = [](const Expression& expr) -> std::optional<int32_t> {
+        for (const auto& [fixed, number] : g_fixed_indices)
+            if (fixed == &expr)
+                return number;
         const auto* value = expr.getConstant();
         if (!value || !value->isInteger())
             return std::nullopt;

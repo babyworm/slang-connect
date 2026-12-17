@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -32,12 +33,55 @@ std::string generateBlockName(const slang::ast::GenerateBlockSymbol& block);
 /// ($bits, $size, $left, ...).
 std::span<const slang::ast::Expression* const> callReads(const slang::ast::CallExpression& call);
 
+/// A dynamic index (a select's selector or bound) and the constant a call's
+/// arguments give it.
+using FixedIndex = std::pair<const slang::ast::Expression*, int32_t>;
+
+/// One read in a called subroutine's body: the expression, and the dynamic
+/// indices in it that the call's constant arguments fix.
+struct BodyRead {
+    const slang::ast::Expression* expr = nullptr;
+    std::vector<FixedIndex> fixed;
+};
+
 /// The reads of module signals in the body of the user function or task a
-/// call runs, and in the bodies of those it calls in turn (each once): a
-/// function's result can depend on them as on its arguments. Its arguments
-/// and locals are not module signals. Only a subroutine declared in a module
-/// is read; one of a package, class or interface gives none.
-std::vector<const slang::ast::Expression*> subroutineReads(const slang::ast::CallExpression& call);
+/// call runs, and in the bodies of those it calls in turn: a function's
+/// result can depend on them as on its arguments. Its arguments and locals
+/// are not module signals. A read behind a dynamic index reads the whole
+/// signal, unless the index is fixed by constant arguments (`rd(3)` with
+/// `return q[k];` reads q[3]: see FixedIndices). Only a subroutine declared
+/// in a module is read; one of a package, class or interface gives none.
+std::vector<BodyRead> subroutineReads(const slang::ast::CallExpression& call);
+
+/// While alive, the selects in selectedIndices() (and so the bits a read
+/// names) take these indices as the given constants.
+class FixedIndices {
+public:
+    explicit FixedIndices(std::span<const FixedIndex> fixed);
+    ~FixedIndices();
+    FixedIndices(const FixedIndices&) = delete;
+    FixedIndices& operator=(const FixedIndices&) = delete;
+
+private:
+    std::span<const FixedIndex> saved_;
+};
+
+struct SubroutineReadsCacheData;
+
+/// While alive, subroutineReads() keeps what it finds per subroutine and per
+/// call. Install one around the analysis of one compilation; without one,
+/// every call walks its subroutine bodies again.
+class SubroutineReadsCache {
+public:
+    SubroutineReadsCache();
+    ~SubroutineReadsCache();
+    SubroutineReadsCache(const SubroutineReadsCache&) = delete;
+    SubroutineReadsCache& operator=(const SubroutineReadsCache&) = delete;
+
+private:
+    std::unique_ptr<SubroutineReadsCacheData> data_;
+    SubroutineReadsCacheData* saved_;
+};
 
 /// Elaboration puts named pattern elements in declaration order.
 std::span<const slang::ast::Expression* const> positionalOperands(const slang::ast::Expression& expr);
