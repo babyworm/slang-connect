@@ -226,5 +226,6 @@ check_fixture "71_neg_generate_scope_nets" "generate_scope_nets"
 check_fixture "72_neg_generate_loop_same_names" "generate_loop_same_names"
 check_fixture "73_generate_loop_same_names_xdom" "generate_loop_same_names_xdom"
 check_fixture "74_generate_written_var_xdom" "generate_written_var_xdom"
+check_fixture "75_generate_self_written_var_xdom" "generate_self_written_var_xdom"
 
 echo "=== All CDC golden tests passed ==="
