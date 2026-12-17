@@ -5,6 +5,7 @@
 #include "slang/ast/ASTVisitor.h"
 #include "slang/ast/Compilation.h"
 #include "slang/ast/EvalContext.h"
+#include "slang/ast/expressions/CallExpression.h"
 #include "slang/ast/expressions/OperatorExpressions.h"
 #include "slang/ast/expressions/SelectExpressions.h"
 #include "slang/ast/statements/ConditionalStatements.h"
@@ -522,6 +523,11 @@ struct ClockRules {
             return bit;
         }
         if (!expressionDependencies(e).empty())
+            return {};
+        // The design root has no scope a user function call can run in.
+        bool calls = false;
+        e.visit(makeVisitor([&](auto&, const CallExpression& call) { calls |= !call.isSystemCall(); }));
+        if (calls)
             return {};
         EvalContext context(root);
         if (const auto v = e.eval(context); v && v.isInteger() && !v.hasUnknown())
