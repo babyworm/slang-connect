@@ -496,6 +496,20 @@ void splitAssignmentTargets(const slang::ast::AssignmentExpression& assign, cons
     splitConcatPair(assign.left(), assign.right(), emit);
 }
 
+void splitCallOutputs(const slang::ast::CallExpression& call,
+                      const std::function<void(const slang::ast::AssignmentExpression& output, std::string,
+                                               std::vector<std::string>, const slang::ast::Expression& target)>& emit) {
+    for (const auto* arg : call.arguments()) {
+        const auto* output = arg ? arg->as_if<slang::ast::AssignmentExpression>() : nullptr;
+        if (!output || !output->isLValueArg())
+            continue;
+        splitConcatPair(
+            output->left(), call,
+            [&](std::string lhs_name, std::vector<std::string> rhs_signals, const slang::ast::Expression& target,
+                const slang::ast::Expression*) { emit(*output, std::move(lhs_name), std::move(rhs_signals), target); });
+    }
+}
+
 void splitAssignmentByLHS(
     const slang::ast::AssignmentExpression& assign,
     const std::function<void(std::string, std::vector<std::string>)>& emit)
@@ -642,6 +656,18 @@ void collectAssignments(const slang::ast::Statement& stmt,
                     info.value = rhs ? rhs : &assignment.right();
                     assignments.push_back(std::move(info));
                 });
+            } else if (expr.kind == slang::ast::ExpressionKind::Call) {
+                splitCallOutputs(expr.as<slang::ast::CallExpression>(),
+                                 [&](const slang::ast::AssignmentExpression& output, std::string lhs_name,
+                                     std::vector<std::string> rhs_signals, const slang::ast::Expression& target) {
+                                     AssignInfo info;
+                                     info.lhs_name = std::move(lhs_name);
+                                     info.rhs_signals = std::move(rhs_signals);
+                                     info.target = &target;
+                                     info.assignment = &output;
+                                     info.value = &expr;
+                                     assignments.push_back(std::move(info));
+                                 });
             }
             break;
         }

@@ -583,12 +583,17 @@ file_lacks "$W/ids/cdc_report.json" 'VIOLATION-3'
 # --- A function body's read of a module signal is a source: the report
 # names and locates the clk_a flop itself, as for the read written in place
 run func_body 5 --top func_body_read "$F/func_body_read.sv" -o "$W/fbr" --format json
-crossing() { grep -Eq -- "$1" "$W/fbr/cdc_report.json" || { cat "$W/fbr/cdc_report.json" >&2; fail "func_body: no crossing matches '$1'"; }; }
+crossing() { grep -Eq -- "$1" "$W/fbr/cdc_report.json" || { cat "$W/fbr/cdc_report.json" >&2; fail "no crossing in the report matches '$1'"; }; }
 crossing '"source": "func_body_read.a_fn", "dest": "func_body_read.q_fn",.*"path": \["a_fn"\],.*"source_line": 23,'
 crossing '"source": "func_body_read.a_nest", "dest": "func_body_read.q_nest",.*"path": \["a_nest"\],.*"source_line": 24,'
 crossing '"source": "func_body_read.a_comb", "dest": "func_body_read.q_comb",.*"path": \["m"\],.*"source_line": 25,'
 crossing '"source": "func_body_read.a_init", "dest": "func_body_read.q_init",.*"path": \["a_init"\],.*"source_line": 26,'
 crossing '"source": "func_body_read.bus\[0\]", "dest": "func_body_read.q_bit",.*"path": \["bus"\],.*"source_line": 30,'
+# A task's output argument is written with what the task reads
+run task_output 3 --top task_output_read "$F/task_output_read.sv" -o "$W/fbr" --format json
+crossing '"source": "task_output_read.a_body", "dest": "task_output_read.q_body",.*"path": \["a_body"\],.*"source_line": 21,'
+crossing '"source": "task_output_read.a_arg", "dest": "task_output_read.q_arg",.*"path": \["a_arg"\],.*"source_line": 22,'
+crossing '"source": "task_output_read.a_comb", "dest": "task_output_read.q_comb",.*"path": \["m"\],.*"source_line": 23,'
 
 # --- A clock-YAML group can name a clock found only on a flop's event control
 printf 'domain_groups:\n  related:\n    - [aclk, pclk]\n' >"$W/eoc.yaml"

@@ -391,6 +391,19 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<F
                                            info.lhs_width = memberWidth;
                                            assign_infos.push_back(std::move(info));
                                        });
+            } else if (expr.kind == slang::ast::ExpressionKind::Call) {
+                splitCallOutputs(expr.as<slang::ast::CallExpression>(),
+                                 [&](const slang::ast::AssignmentExpression&, std::string lhs_name,
+                                     std::vector<std::string> rhs_signals, const slang::ast::Expression& target) {
+                                     FFAssignInfo info;
+                                     info.target = &target;
+                                     info.lhs_name = std::move(lhs_name);
+                                     info.rhs_signals = std::move(rhs_signals);
+                                     info.guard_signals = controls.guards;
+                                     info.condition_reads = controls.reads;
+                                     info.gates = controls.gates;
+                                     assign_infos.push_back(std::move(info));
+                                 });
             }
             break;
         }

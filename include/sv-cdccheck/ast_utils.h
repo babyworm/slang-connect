@@ -102,6 +102,14 @@ void splitAssignmentTargets(
     const std::function<void(std::string, std::vector<std::string>, const slang::ast::Expression& target,
                              const slang::ast::Expression* rhs)>& emit);
 
+/// splitAssignmentTargets for the output arguments of a task or function
+/// called as a statement: each target is written with what the call reads,
+/// its input arguments and its body's reads (subroutineReads).
+void splitCallOutputs(
+    const slang::ast::CallExpression& call,
+    const std::function<void(const slang::ast::AssignmentExpression& output, std::string lhs_name,
+                             std::vector<std::string> rhs_signals, const slang::ast::Expression& target)>& emit);
+
 /// True when @p expr copies one signal unchanged: a variable, net or struct
 /// member reference, or one constant-index bit of it, through
 /// width-preserving conversions only. Any operator, slice or dynamic index

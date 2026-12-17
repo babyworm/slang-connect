@@ -366,10 +366,15 @@ Dependency bootstrap:
   the drivers of those bits: selects, concatenations, replications and
   conversions pass bits through, and any other operator is logic. Same-named
   nets in different generate blocks are distinct. A function call reads its
-  arguments (`$bits`-like queries excepted). Paths through logic are marked
+  arguments (`$bits`-like queries excepted) and the module signals its body
+  reads, through nested calls; the body of a package, class or interface
+  subroutine is not followed. A task called as a statement writes its
+  output arguments with what it reads. Paths through logic are marked
   combinational. Limits: logic inside the capturing `always_ff` is not
-  marked combinational, and a function body that reads module signals
-  directly is not followed. The walk runs only when the name maps find no
+  marked combinational, nor is a function call the capturing flop assigns,
+  whatever its body computes; a function body's read is named as in the
+  function, so a same-named signal declared in the generate block that
+  calls it is taken instead. The walk runs only when the name maps find no
   flop, and one query records at most 100000 new (instance, signal, bits)
   keys.
 - Combinational logic in front of a crossing with no synchronizer (an
