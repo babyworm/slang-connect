@@ -14,6 +14,7 @@
 
 namespace slang::ast {
 class CallExpression;
+class Symbol;
 class SubroutineSymbol;
 class ValueSymbol;
 class EvalContext;
@@ -160,11 +161,35 @@ void splitAssignmentTargets(
 const slang::ast::Expression* subroutineResult(const slang::ast::SubroutineSymbol& sub,
                                                const slang::ast::ValueSymbol& target);
 
-/// For a task or void function call, the arguments that reach the outputs
-/// splitCallOutputs writes with the whole call (the call is read only as
-/// such an output's value); nullopt for any other call, or when those
-/// outputs can read every argument (callReads applies).
-std::optional<std::vector<const slang::ast::Expression*>> taskOutputReads(const slang::ast::CallExpression& call);
+/// What a task or void function call reads where it stands for the value
+/// of output arguments splitCallOutputs could not follow: the arguments and
+/// module signals that reach those outputs.
+struct TaskOutputReads {
+    std::vector<const slang::ast::Expression*> arguments;
+    /// The module signals whose body reads are kept; nullopt keeps them all.
+    std::optional<std::vector<const slang::ast::Symbol*>> signals;
+    /// Whether @p read, one of subroutineReads(call), is kept.
+    bool keeps(const slang::ast::Expression& read) const;
+};
+
+/// For a task or void function call, what it reads as the value of the
+/// output CallOutputScope names, or else of every output it stands for;
+/// nullopt for any other call, or when those outputs can read everything
+/// (callReads and subroutineReads apply).
+std::optional<TaskOutputReads> taskOutputReads(const slang::ast::CallExpression& call);
+
+/// While alive, taskOutputReads gives what reaches @p output, an output
+/// argument (lvalue argument) of the call read, alone.
+class CallOutputScope {
+public:
+    explicit CallOutputScope(const slang::ast::AssignmentExpression* output);
+    ~CallOutputScope();
+    CallOutputScope(const CallOutputScope&) = delete;
+    CallOutputScope& operator=(const CallOutputScope&) = delete;
+
+private:
+    const slang::ast::AssignmentExpression* saved_;
+};
 
 /// splitAssignmentTargets for the output arguments of a task or function
 /// called as a statement. Each output is written once per value its body
@@ -173,8 +198,7 @@ std::optional<std::vector<const slang::ast::Expression*>> taskOutputReads(const 
 /// actual of an input argument, or a read of module signals the body does
 /// not write. An unknown value (see subroutineResult), or one computed from
 /// the body's arguments or locals, writes the output with the whole call:
-/// its body reads (subroutineReads) and the arguments taskOutputReads
-/// gives.
+/// what taskOutputReads gives for it.
 void splitCallOutputs(
     const slang::ast::CallExpression& call,
     const std::function<void(const slang::ast::AssignmentExpression& output, std::string lhs_name,

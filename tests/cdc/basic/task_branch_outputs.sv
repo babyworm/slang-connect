@@ -24,19 +24,26 @@
 //             a11 -> q_not; s1_not takes a11 alone: INFO two_ff
 //   * width:  ox [3:0] = x (1 bit): w_width takes a12 alone, VIOLATION (no
 //             second stage); q_width takes e alone
+//   * or:     if (c1) ox = x; else if (c2) ox = x; in an always_comb, c2 =
+//             a13: both conditions stay, a13 -> q_or VIOLATION
+//   * nots:   ox = ~x; oy = ~y; both computed, x = e, y = a14: a14 reaches
+//             only s1_nots, CAUTION Ac_cdc02 (logic before the synchronizer)
+//   * notm:   ox = ~x; oy = m_a15; ox reads e alone (no m_a15 -> q_notm),
+//             s1_notm takes m_a15: INFO two_ff
 // Each source has its own clock, so no two crossings share a domain pair.
-// Expected: 12 crossings, 5 VIOLATION and 7 INFO, exit 5.
+// Expected: 15 crossings, 6 VIOLATION, 1 CAUTION and 8 INFO, exit 6.
 
 module task_branch_outputs (
     input  logic       clk_a1, clk_a2, clk_a3, clk_a4, clk_a5, clk_a6, clk_a7, clk_a8,
-    input  logic       clk_a9, clk_a10, clk_a11, clk_a12,
+    input  logic       clk_a9, clk_a10, clk_a11, clk_a12, clk_a13, clk_a14, clk_a15,
     input  logic       clk_b,
     input  logic       clk_c,
     input  logic       d,
     input  logic [1:0] kd,
     output logic [7:0] o,
     output logic [7:0] oq,
-    output logic [5:0] ox
+    output logic [5:0] ox,
+    output logic [4:0] oz
 );
     logic a1, a2, a3, a4, a6, a7, a8;
     always_ff @(posedge clk_a1) a1 <= d;
@@ -51,6 +58,10 @@ module task_branch_outputs (
     always_ff @(posedge clk_a10) a10 <= d;
     always_ff @(posedge clk_a11) a11 <= d;
     always_ff @(posedge clk_a12) a12 <= d;
+    logic a13, a14, m_a15;
+    always_ff @(posedge clk_a13) a13 <= d;
+    always_ff @(posedge clk_a14) a14 <= d;
+    always_ff @(posedge clk_a15) m_a15 <= d;
     logic e, m_b, en_b, m_c;
     logic [1:0] k_b;
     always_ff @(posedge clk_b) begin
@@ -120,6 +131,32 @@ module task_branch_outputs (
         ox = x;
         oy = y;
     endtask
+
+    task automatic t_or(input logic c1, input logic c2, input logic x, output logic ox);
+        if (c1) ox = x;
+        else if (c2) ox = x;
+    endtask
+
+    task automatic t_nots(input logic x, input logic y, output logic ox, output logic oy);
+        ox = ~x;
+        oy = ~y;
+    endtask
+
+    task automatic t_notm(input logic x, output logic ox, output logic oy);
+        ox = ~x;
+        oy = m_a15;
+    endtask
+
+    logic m_or, q_or, q_nots, s1_nots, s2_nots, q_notm, s1_notm, s2_notm;
+    always_comb t_or(en_b, a13, e, m_or);
+    always_ff @(posedge clk_b) q_or <= m_or;
+    always_ff @(posedge clk_b) t_nots(e, a14, q_nots, s1_nots);
+    always_ff @(posedge clk_b) t_notm(e, q_notm, s1_notm);
+    always_ff @(posedge clk_b) begin
+        s2_nots <= s1_nots;
+        s2_notm <= s1_notm;
+    end
+    assign oz = {q_or, q_nots, s2_nots, q_notm, s2_notm};
 
     logic s1_arg, s2_arg, q_modw, q_not, s1_not, s2_not, q_width;
     logic [3:0] w_width;

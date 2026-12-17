@@ -377,9 +377,10 @@ Dependency bootstrap:
   too): a constant, an input argument's actual, a module signal read where
   the task is declared. An output written in a loop, partly, by a nested
   call, or with an expression of the task's arguments or locals is logic
-  reading the task body's module signals and the arguments that reach it
-  (all of them when a local or a loop is in the way). Paths through logic
-  are marked combinational; a user function call the capturing flop
+  reading the arguments and module signals that reach it (every argument
+  when a local or a loop is in the way, every body read when a call is).
+  Paths through logic are marked combinational; a user function call the
+  capturing flop
   assigns is logic unless its body only returns a signal, a select of one
   or an argument that is no logic, possibly through locals assigned in turn
   before. A function body's read is looked up where the function is

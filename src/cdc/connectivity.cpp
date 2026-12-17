@@ -713,11 +713,13 @@ void collectReads(const slang::ast::Expression& expr, std::vector<SignalBits>& r
     case EK::Call: {
         const auto& call = expr.as<slang::ast::CallExpression>();
         const auto task = taskOutputReads(call);
-        for (const auto* arg : task ? std::span<const slang::ast::Expression* const>(*task) : callReads(call))
+        for (const auto* arg : task ? std::span<const slang::ast::Expression* const>(task->arguments) : callReads(call))
             if (arg)
                 collectReads(*arg, reads);
         const auto body = reads.size();
         for (const auto& read : subroutineReads(call)) {
+            if (task && !task->keeps(*read.expr))
+                continue;
             const FixedIndices fixed(read.fixed);
             collectReads(*read.expr, reads);
         }
@@ -1026,7 +1028,8 @@ void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_pa
                 for (const auto& write : writes) {
                     // One driver per assignment; a task output has one per value it can take.
                     if (last && write.assignment == last->assignment &&
-                        (!write.assignment->isLValueArg() || write.value == last->value))
+                        (!write.assignment->isLValueArg() ||
+                         (write.value == last->value && write.guards == last->guards)))
                         continue;
                     last = &write;
                     Driver source;
@@ -1476,6 +1479,8 @@ LocalValue captureLocal(const slang::ast::Expression& expr, const LocalValues& l
 
 BlockValue connectionReads(const AssignInfo& assign, const LocalValues& locals) {
     BlockValue value;
+    // A task call standing for an output reads only what reaches that output.
+    const CallOutputScope output(assign.assignment && assign.assignment->isLValueArg() ? assign.assignment : nullptr);
     if (assign.value) {
         collectReads(*assign.value, value.reads);
         value.computed = computedValue(*assign.value);

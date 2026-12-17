@@ -1,1 +1,1 @@
-{"expected_violations": 5, "expected_infos": 7, "expected_crossings": 12, "expected_sync_types": ["none", "none", "two_ff", "none", "two_ff", "two_ff", "two_ff", "two_ff", "none", "two_ff", "none", "two_ff"]}
+{"expected_violations": 6, "expected_infos": 8, "expected_crossings": 15, "expected_sync_types": ["none", "two_ff", "two_ff", "none", "none", "two_ff", "none", "two_ff", "two_ff", "two_ff", "two_ff", "none", "two_ff", "none", "two_ff"]}

@@ -347,14 +347,14 @@ struct SubroutineReadsCacheData {
     std::unordered_map<const slang::ast::SubroutineSymbol*, BodySummary> summaries;
     std::unordered_map<const slang::ast::CallExpression*, std::vector<BodyRead>> calls;
     std::unordered_map<const slang::ast::SubroutineSymbol*, std::optional<BodyState>> results;
-    std::unordered_map<std::string, std::optional<BodyState>> replays; // by subroutine and fixed arguments
-    std::unordered_map<const slang::ast::CallExpression*, std::optional<std::vector<const slang::ast::Expression*>>>
-        task_reads;
+    std::unordered_map<std::string, std::optional<BodyState>> replays;          // by subroutine and fixed arguments
+    std::unordered_map<const void*, std::optional<TaskOutputReads>> task_reads; // by call, or by one output
 };
 
 namespace {
 
 thread_local SubroutineReadsCacheData* g_subroutine_cache = nullptr;
+thread_local const slang::ast::AssignmentExpression* g_call_output = nullptr;
 thread_local std::span<const FixedIndex> g_fixed_indices;
 
 const BodySummary& summaryOf(const slang::ast::SubroutineSymbol& sub, BodySummary& uncached) {
@@ -633,11 +633,13 @@ void collectReferencedSignals(const slang::ast::Expression& expr,
         case slang::ast::ExpressionKind::Call: {
             const auto& call = expr.as<slang::ast::CallExpression>();
             const auto task = taskOutputReads(call);
-            for (const auto* arg : task ? std::span<const slang::ast::Expression* const>(*task) : callReads(call))
+            for (const auto* arg :
+                 task ? std::span<const slang::ast::Expression* const>(task->arguments) : callReads(call))
                 if (arg)
                     collectReferencedSignals(*arg, signals);
             for (const auto& read : subroutineReads(call))
-                collectReferencedSignals(*read.expr, signals);
+                if (!task || task->keeps(*read.expr))
+                    collectReferencedSignals(*read.expr, signals);
             return;
         }
         default:
@@ -1047,6 +1049,40 @@ public:
         return inputs;
     }
 
+    // The module signals an output taking the whole call can read: those its
+    // values and conditions name; nullopt for all the body reads, when they
+    // call a subroutine.
+    std::optional<std::vector<const slang::ast::Symbol*>> signals(size_t i) const {
+        const auto* writes = writesOf(i);
+        if (!writes)
+            return std::nullopt;
+        std::vector<const slang::ast::Symbol*> signals;
+        bool calls = false;
+        auto add = [&](const slang::ast::Symbol& symbol) {
+            if (!input(symbol) && std::find(signals.begin(), signals.end(), &symbol) == signals.end())
+                signals.push_back(&symbol);
+        };
+        auto visit = [&](const slang::ast::Expression& expr) {
+            expr.visit(slang::ast::makeVisitor(
+                [&](auto&, const slang::ast::NamedValueExpression& ref) { add(ref.symbol); },
+                [&](auto&, const slang::ast::HierarchicalValueExpression& ref) { add(ref.symbol); },
+                [&](auto& visitor, const slang::ast::CallExpression& call) {
+                    calls |= !call.isSystemCall();
+                    visitor.visitDefault(call);
+                }));
+        };
+        for (const auto& write : *writes) {
+            if (!write.value)
+                return std::nullopt;
+            visit(*write.value);
+            for (const auto* guard : write.guards)
+                visit(*guard);
+        }
+        if (calls)
+            return std::nullopt;
+        return signals;
+    }
+
     const slang::ast::FormalArgumentSymbol* formal(size_t i) const {
         const auto formals = sub_ ? sub_->getArguments() : slang::ast::SubroutineSymbol::ArgList{};
         return i < formals.size() ? formals[i] : nullptr;
@@ -1117,20 +1153,45 @@ const slang::ast::Expression* subroutineResult(const slang::ast::SubroutineSymbo
     return writes->second.front().value; // nullptr when unknown
 }
 
-std::optional<std::vector<const slang::ast::Expression*>> taskOutputReads(const slang::ast::CallExpression& call) {
+bool TaskOutputReads::keeps(const slang::ast::Expression& read) const {
+    if (!signals)
+        return true;
+    std::vector<const slang::ast::Expression*> indices;
+    const auto& base = BodySummarizer::chainBase(read, indices);
+    const auto* symbol = base.kind == slang::ast::ExpressionKind::NamedValue
+                             ? &base.as<slang::ast::NamedValueExpression>().symbol
+                         : base.kind == slang::ast::ExpressionKind::HierarchicalValue
+                             ? &base.as<slang::ast::HierarchicalValueExpression>().symbol
+                             : nullptr;
+    return !symbol || std::find(signals->begin(), signals->end(), symbol) != signals->end();
+}
+
+CallOutputScope::CallOutputScope(const slang::ast::AssignmentExpression* output) : saved_(g_call_output) {
+    g_call_output = output;
+}
+CallOutputScope::~CallOutputScope() {
+    g_call_output = saved_;
+}
+
+std::optional<TaskOutputReads> taskOutputReads(const slang::ast::CallExpression& call) {
     using namespace slang::ast;
     const auto* sub = call.isSystemCall() ? nullptr : std::get<0>(call.subroutine);
     if (!sub || !sub->getReturnType().isVoid())
         return std::nullopt;
+    const auto actuals = call.arguments();
+    const auto scoped = g_call_output ? std::find(actuals.begin(), actuals.end(), g_call_output) : actuals.end();
+    const void* key = scoped != actuals.end() ? static_cast<const void*>(g_call_output) : &call;
     if (g_subroutine_cache)
-        if (const auto it = g_subroutine_cache->task_reads.find(&call); it != g_subroutine_cache->task_reads.end())
+        if (const auto it = g_subroutine_cache->task_reads.find(key); it != g_subroutine_cache->task_reads.end())
             return it->second;
     const CallOutputs outputs(call);
-    const auto actuals = call.arguments();
-    std::optional<std::vector<const Expression*>> reads;
+    const auto formals = sub->getArguments();
+    std::optional<TaskOutputReads> reads;
+    bool allSignals = false;
     for (size_t i = 0; i < actuals.size(); ++i) {
         const auto* output = actuals[i] ? actuals[i]->as_if<AssignmentExpression>() : nullptr;
-        if (!output || !output->isLValueArg() || outputs.values(i))
+        if (!output || !output->isLValueArg() || (scoped != actuals.end() && output != g_call_output) ||
+            outputs.values(i))
             continue;
         const auto inputs = outputs.inputs(i);
         if (!inputs) {
@@ -1138,16 +1199,22 @@ std::optional<std::vector<const slang::ast::Expression*>> taskOutputReads(const 
             break;
         }
         if (!reads)
-            reads.emplace();
-        const auto formals = sub->getArguments();
+            reads.emplace().signals.emplace();
         for (const auto* input : *inputs) {
             const auto j = size_t(std::find(formals.begin(), formals.end(), input) - formals.begin());
-            if (j < actuals.size() && std::find(reads->begin(), reads->end(), actuals[j]) == reads->end())
-                reads->push_back(actuals[j]);
+            if (j < actuals.size() && std::ranges::find(reads->arguments, actuals[j]) == reads->arguments.end())
+                reads->arguments.push_back(actuals[j]);
         }
+        const auto signals = outputs.signals(i);
+        allSignals |= !signals;
+        for (const auto* signal : signals ? *signals : std::vector<const Symbol*>{})
+            if (std::ranges::find(*reads->signals, signal) == reads->signals->end())
+                reads->signals->push_back(signal);
     }
+    if (reads && allSignals)
+        reads->signals.reset();
     if (g_subroutine_cache)
-        g_subroutine_cache->task_reads.emplace(&call, reads);
+        g_subroutine_cache->task_reads.emplace(key, reads);
     return reads;
 }
 
@@ -1168,6 +1235,7 @@ void splitCallOutputs(
         auto values = outputs.values(i);
         if (!values)
             values.emplace(1, CallOutputs::Value{&call, {}});
+        const CallOutputScope scope(output);
         for (const auto& [value, guards] : *values)
             splitConcatPair(output->left(), *value,
                             [&](std::string lhs_name, std::vector<std::string> rhs_signals, const Expression& target,
