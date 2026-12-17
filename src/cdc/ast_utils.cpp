@@ -723,17 +723,83 @@ void splitAssignmentTargets(const slang::ast::AssignmentExpression& assign, cons
     splitConcatPair(assign.left(), assign.right(), emit);
 }
 
-void splitCallOutputs(const slang::ast::CallExpression& call,
-                      const std::function<void(const slang::ast::AssignmentExpression& output, std::string,
-                                               std::vector<std::string>, const slang::ast::Expression& target)>& emit) {
-    for (const auto* arg : call.arguments()) {
-        const auto* output = arg ? arg->as_if<slang::ast::AssignmentExpression>() : nullptr;
+const slang::ast::Expression* subroutineResult(const slang::ast::SubroutineSymbol& sub,
+                                               const slang::ast::ValueSymbol& target) {
+    using namespace slang::ast;
+    std::vector<std::pair<const ValueSymbol*, const Expression*>> held;
+    auto heldValue = [&](const ValueSymbol& symbol) -> const Expression* {
+        for (auto it = held.rbegin(); it != held.rend(); ++it)
+            if (it->first == &symbol)
+                return it->second;
+        return nullptr;
+    };
+    // A local holding a plain value stands for that value.
+    auto assign = [&](const ValueSymbol& symbol, const Expression& value) {
+        const auto* ref = value.unwrapImplicitConversions().as_if<NamedValueExpression>();
+        const auto* inner = ref ? heldValue(ref->symbol) : nullptr;
+        held.emplace_back(&symbol, inner ? inner : &value);
+    };
+    auto declaredIn = [&](const Symbol& symbol) {
+        for (const auto* scope = symbol.getParentScope(); scope; scope = scope->asSymbol().getParentScope())
+            if (&scope->asSymbol() == &sub)
+                return true;
+        return false;
+    };
+    const auto* body = &sub.getBody();
+    while (body->kind == StatementKind::Block)
+        body = &body->as<BlockStatement>().body;
+    const auto items = body->kind == StatementKind::List ? body->as<StatementList>().list
+                                                         : std::span<const Statement* const>(&body, 1);
+    for (const auto* item : items) {
+        if (const auto* decl = item->as_if<VariableDeclStatement>()) {
+            if (const auto* init = decl->symbol.getInitializer())
+                assign(decl->symbol, *init);
+            continue;
+        }
+        if (const auto* ret = item->as_if<ReturnStatement>()) {
+            if (ret->expr && sub.returnValVar)
+                assign(*sub.returnValVar, *ret->expr);
+            break;
+        }
+        const auto* stmt = item->as_if<ExpressionStatement>();
+        const auto* write = stmt ? stmt->expr.as_if<AssignmentExpression>() : nullptr;
+        const auto* to = write && !write->isCompound() && !write->timingControl
+                             ? write->left().as_if<NamedValueExpression>()
+                             : nullptr;
+        if (!to || !declaredIn(to->symbol))
+            return nullptr;
+        assign(to->symbol, write->right());
+    }
+    return heldValue(target);
+}
+
+void splitCallOutputs(
+    const slang::ast::CallExpression& call,
+    const std::function<void(const slang::ast::AssignmentExpression& output, std::string, std::vector<std::string>,
+                             const slang::ast::Expression& target, const slang::ast::Expression& value)>& emit) {
+    using namespace slang::ast;
+    const auto* sub = call.isSystemCall() ? nullptr : std::get<0>(call.subroutine);
+    const auto formals = sub ? sub->getArguments() : SubroutineSymbol::ArgList{};
+    const auto actuals = call.arguments();
+    for (size_t i = 0; i < actuals.size(); ++i) {
+        const auto* output = actuals[i] ? actuals[i]->as_if<AssignmentExpression>() : nullptr;
         if (!output || !output->isLValueArg())
             continue;
+        // An output the body sets to a constant or copies from an input
+        // argument takes that alone, not everything the call reads.
+        const Expression* value = &call;
+        const auto* result = i < formals.size() ? subroutineResult(*sub, *formals[i]) : nullptr;
+        if (result && result->getConstant())
+            value = result;
+        else if (const auto* ref = result ? result->unwrapImplicitConversions().as_if<NamedValueExpression>() : nullptr)
+            for (size_t j = 0; j < formals.size() && j < actuals.size(); ++j)
+                if (&ref->symbol == formals[j] && formals[j]->direction == ArgumentDirection::In && actuals[j] &&
+                    formals[j]->getType().getBitWidth() == formals[i]->getType().getBitWidth())
+                    value = actuals[j];
         splitConcatPair(
-            output->left(), call,
-            [&](std::string lhs_name, std::vector<std::string> rhs_signals, const slang::ast::Expression& target,
-                const slang::ast::Expression*) { emit(*output, std::move(lhs_name), std::move(rhs_signals), target); });
+            output->left(), *value,
+            [&](std::string lhs_name, std::vector<std::string> rhs_signals, const Expression& target,
+                const Expression*) { emit(*output, std::move(lhs_name), std::move(rhs_signals), target, *value); });
     }
 }
 
@@ -886,13 +952,14 @@ void collectAssignments(const slang::ast::Statement& stmt,
             } else if (expr.kind == slang::ast::ExpressionKind::Call) {
                 splitCallOutputs(expr.as<slang::ast::CallExpression>(),
                                  [&](const slang::ast::AssignmentExpression& output, std::string lhs_name,
-                                     std::vector<std::string> rhs_signals, const slang::ast::Expression& target) {
+                                     std::vector<std::string> rhs_signals, const slang::ast::Expression& target,
+                                     const slang::ast::Expression& value) {
                                      AssignInfo info;
                                      info.lhs_name = std::move(lhs_name);
                                      info.rhs_signals = std::move(rhs_signals);
                                      info.target = &target;
                                      info.assignment = &output;
-                                     info.value = &expr;
+                                     info.value = &value;
                                      assignments.push_back(std::move(info));
                                  });
             }

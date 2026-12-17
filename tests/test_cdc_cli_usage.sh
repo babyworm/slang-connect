@@ -598,10 +598,10 @@ file_lacks "$W/fbr/cdc_report.json" '"source": "func_body_read.g_shadow.a_shadow
 run func_body_ext 6 --top func_body_read "$F/func_body_read.sv" -o "$W/fbx" --format json --extended-checks -q
 has func_body_ext out "VIOLATION-6 [Ac_cdc01] func_body_read.a_shadow (clk_a) -> func_body_read.g_shadow.q_shadow (clk_b)"
 # A task's output argument is written with what the task reads
-run task_output 3 --top task_output_read "$F/task_output_read.sv" -o "$W/fbr" --format json
-crossing '"source": "task_output_read.a_body", "dest": "task_output_read.q_body",.*"path": \["a_body"\],.*"source_line": 21,'
-crossing '"source": "task_output_read.a_arg", "dest": "task_output_read.q_arg",.*"path": \["a_arg"\],.*"source_line": 22,'
-crossing '"source": "task_output_read.a_comb", "dest": "task_output_read.q_comb",.*"path": \["m"\],.*"source_line": 23,'
+run task_output 4 --top task_output_read "$F/task_output_read.sv" -o "$W/fbr" --format json
+crossing '"source": "task_output_read.a_body", "dest": "task_output_read.q_body",.*"path": \["a_body"\],.*"source_line": 23,'
+crossing '"source": "task_output_read.a_arg", "dest": "task_output_read.q_arg",.*"path": \["a_arg"\],.*"source_line": 24,'
+crossing '"source": "task_output_read.a_comb", "dest": "task_output_read.q_comb",.*"path": \["m"\],.*"source_line": 25,'
 
 # --- A clock-YAML group can name a clock found only on a flop's event control
 printf 'domain_groups:\n  related:\n    - [aclk, pclk]\n' >"$W/eoc.yaml"

@@ -5,8 +5,10 @@
 //   * q_comb: a task called in an always_comb drives the net q_comb captures
 //   * s1:     the first stage of a 2-FF synchronizer from clk_c: a
 //     recognized synchronizer, INFO, as with `s1 <= a_sync`
-// The first three have no synchronizer: Ac_cdc01 VIOLATIONs.
-// Expected: 4 crossings, 3 VIOLATION and 1 INFO, exit 3.
+//   * q_part: a task in an always_comb writes bit 0 of mp, another
+//     always_comb bit 1 (clk_b data): q_part captures bit 0 (was missed)
+// The others have no synchronizer: Ac_cdc01 VIOLATIONs.
+// Expected: 5 crossings, 4 VIOLATION and 1 INFO, exit 4.
 
 module task_output_read (
     input  logic clk_a,
@@ -49,4 +51,15 @@ module task_output_read (
         s2 <= s1;
     end
     assign q_sync = s2;
+
+    logic a_part, e_part, q_part, q_rest;
+    logic [1:0] mp;
+    always_ff @(posedge clk_a) a_part <= d;
+    always_ff @(posedge clk_b) e_part <= d;
+    always_comb copy(a_part, mp[0]);
+    always_comb mp[1] = e_part;
+    always_ff @(posedge clk_b) begin
+        q_part <= mp[0];
+        q_rest <= mp[1];
+    end
 endmodule

@@ -14,6 +14,8 @@
 
 namespace slang::ast {
 class CallExpression;
+class SubroutineSymbol;
+class ValueSymbol;
 class EvalContext;
 class GenerateBlockSymbol;
 } // namespace slang::ast
@@ -146,13 +148,26 @@ void splitAssignmentTargets(
     const std::function<void(std::string, std::vector<std::string>, const slang::ast::Expression& target,
                              const slang::ast::Expression* rhs)>& emit);
 
+/// The value a subroutine body leaves in @p target (its return value
+/// variable or an output argument) when all the body does, outside any
+/// branch or loop, is assign its locals, return value and outputs and
+/// return: the value last assigned, a local holding a plain copy of another
+/// value standing for that value. nullptr when the body does anything else
+/// or never assigns @p target.
+const slang::ast::Expression* subroutineResult(const slang::ast::SubroutineSymbol& sub,
+                                               const slang::ast::ValueSymbol& target);
+
 /// splitAssignmentTargets for the output arguments of a task or function
-/// called as a statement: each target is written with what the call reads,
-/// its input arguments and its body's reads (subroutineReads).
+/// called as a statement. Each target is written with what the call reads
+/// (its input arguments and its body's reads, subroutineReads), passed as
+/// `value`, unless the body sets that output to a constant or copies an
+/// input argument of the same width to it (subroutineResult): then `value`
+/// is that constant or that argument's actual.
 void splitCallOutputs(
     const slang::ast::CallExpression& call,
     const std::function<void(const slang::ast::AssignmentExpression& output, std::string lhs_name,
-                             std::vector<std::string> rhs_signals, const slang::ast::Expression& target)>& emit);
+                             std::vector<std::string> rhs_signals, const slang::ast::Expression& target,
+                             const slang::ast::Expression& value)>& emit);
 
 /// True when @p expr copies one signal unchanged: a variable, net or struct
 /// member reference, or one constant-index bit of it, through
