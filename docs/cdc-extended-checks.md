@@ -27,7 +27,7 @@ counts paths before waivers and gated-data filtering.
 | `Reset_duplicate` | Independent chains release the same reset into one clock domain. Sharing the final stage does not create an independent chain. |
 | `Reset_logic` | A reset cone combines inputs or uses a runtime selector. Look for diverging paths that meet again. The representative pin and fanout count identify the affected group. |
 | `Reset_data`, `Reset_style`, `Reset_polarity` | A reset also feeds data or control, selects a synchronous constant load, or has conflicting effective polarities. A normal outer asynchronous guard and release-stage copies are excluded. |
-| `Reset_constant`, `Clock_constant`, `Clock_data_constant` | Check whether a tied-off reset, clock or single unconditional D input is intentional in this elaboration. The D-input hint is informational. |
+| `Reset_constant`, `Clock_constant`, `Clock_data_constant` | Check whether a tied-off reset, clock or single unconditional D input is intentional in this elaboration. The D-input hint is informational. A value that calls a user function is not evaluated, so it gives none of these. |
 | `Clock_enable` | A gate control comes from another clock with insufficient synchronization, or its origin is unresolved. `--ignore-gated` only hides low-severity gated data crossings. |
 | `Ac_cdc05` | Review combinational clocks, latch phase, shared mux inputs and upstream clock logic. A separate use of this ID covers early synchronizer fanout. Both can occur on the same FF. |
 | `Clock_edges`, `Clock_driver`, `Clock_divider` | Review both-edge use, selected bus bits, FF-driven clocks and cascaded dividers. |

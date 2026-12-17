@@ -593,6 +593,10 @@ crossing '"source": "func_body_read.bus\[0\]", "dest": "func_body_read.q_bit",.*
 # the generate block calling it, which declares its own a_shadow
 crossing '"source": "func_body_read.a_shadow", "dest": "func_body_read.g_shadow.q_shadow",.*"path": \["a_shadow"\],.*"source_line": 77,'
 file_lacks "$W/fbr/cdc_report.json" '"source": "func_body_read.g_shadow.a_shadow"'
+# --extended-checks: the clock rules no longer evaluate a user function call,
+# which crashed on a call with constant arguments
+run func_body_ext 6 --top func_body_read "$F/func_body_read.sv" -o "$W/fbx" --format json --extended-checks -q
+has func_body_ext out "VIOLATION-6 [Ac_cdc01] func_body_read.a_shadow (clk_a) -> func_body_read.g_shadow.q_shadow (clk_b)"
 # A task's output argument is written with what the task reads
 run task_output 3 --top task_output_read "$F/task_output_read.sv" -o "$W/fbr" --format json
 crossing '"source": "task_output_read.a_body", "dest": "task_output_read.q_body",.*"path": \["a_body"\],.*"source_line": 21,'
