@@ -2271,11 +2271,14 @@ static void resolveToFFs(
     auto it = cont_assigns.find(sig_name);
     if (it != cont_assigns.end()) {
         has_comb = true;
+        // The assigns are the instance body's: a generate scope's flop of the
+        // same name holds only the bits that scope writes.
+        const auto& body = g_instance_frame ? g_instance_frame->path : inst_path;
         for (auto& rhs : it->second.signals) {
             const auto rhs_ranges = feedRanges(it->second.values, rhs, ranges);
             if (rhs_ranges.empty())
                 continue;
-            resolveToFFs(rhs, rhs_ranges, inst_path, output_map, port_map, wire_map, cont_assigns, result, has_comb,
+            resolveToFFs(rhs, rhs_ranges, body, output_map, port_map, wire_map, cont_assigns, result, has_comb,
                          depth + 1, parent_port_chain);
         }
         return;

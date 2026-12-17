@@ -1011,13 +1011,16 @@ TEST_CASE("CDC Connectivity: a variable written in generate blocks is read outsi
 
 TEST_CASE("CDC Connectivity: a generate scope reading a variable it also writes takes each bit from its writer",
           "[cdc][connectivity][hierarchy][scope]") {
-    // g_rw writes q[2], so its flop is g_rw.q, and a read of q in g_rw or in
-    // a scope inside it found that flop by name: z <= q[0] crossed from
-    // nothing (exit 0). Only the bits a scope writes come from its own flop.
+    // g_rw writes q[2], so its flop is g_rw.q, and a read of q in g_rw, in
+    // a scope inside it or through a module assign found that flop by name:
+    // z <= q[0] crossed from nothing (exit 0). Only the bits a scope writes
+    // come from its own flop.
     auto compiled = testutils::cdc::compileInlineSV(R"(
         module gw_self(input logic clk_a, clk_b, input logic [2:0] d,
-                       output logic z, zs, zw, zn, output logic [1:0] r);
+                       output logic z, zs, zw, zn, za, output logic [1:0] r);
             logic [2:0] q;
+            logic w;
+            assign w = q[0];
             for (genvar i = 0; i < 2; i++) begin : g_w
                 always_ff @(posedge clk_a) q[i] <= d[i];
             end
@@ -1027,6 +1030,7 @@ TEST_CASE("CDC Connectivity: a generate scope reading a variable it also writes 
                     z <= q[0];
                     zs <= q[2];
                     zw <= ^q;
+                    za <= w;
                 end
                 if (1) begin : g_in
                     always_ff @(posedge clk_b) zn <= q[1];
@@ -1051,9 +1055,10 @@ TEST_CASE("CDC Connectivity: a generate scope reading a variable it also writes 
                                  {"gw_self.g_rw.zs", {}},
                                  {"gw_self.g_rw.zw", {"gw_self.g_w[0].q", "gw_self.g_w[1].q"}},
                                  {"gw_self.g_rw.g_in.zn", {"gw_self.g_w[1].q"}},
+                                 {"gw_self.g_rw.za", {"gw_self.g_w[0].q"}},
                                  {"gw_self.g_l[1].g_b.r", {"gw_self.g_l[0].g_a.r"}},
                              });
-    REQUIRE(pipeline.crossings.size() == 5);
+    REQUIRE(pipeline.crossings.size() == 6);
 }
 
 TEST_CASE("CDC Connectivity: the hierarchy walk resolves wide and deep cones shared by many readers",
