@@ -10,6 +10,9 @@
 //   * rd_s1b is the second stage's input: b (clk_c) -> s1b is a recognized
 //     2-FF synchronizer, as with `s2b <= s1b` (it was a VIOLATION while the
 //     function body went unread).
+//   * rd_far reads this module's a_far (clk_b) and is called in g_far, which
+//     declares its own a_far (clk_a): that one is no source (it was taken
+//     for the function's, a false VIOLATION).
 // Expected: 2 crossings, both INFO two_ff, exit 0.
 
 package neg_func_body_read_pkg;
@@ -99,4 +102,17 @@ module neg_func_body_read (
         q_s2    <= rd_s2();
     end
     assign q_s2b = s2b;
+
+    logic a_far, q_far;
+    always_ff @(posedge clk_b) a_far <= d;
+
+    function automatic logic rd_far();
+        return a_far;
+    endfunction
+
+    if (1) begin : g_far
+        logic a_far;
+        always_ff @(posedge clk_a) a_far <= d;
+        always_ff @(posedge clk_b) q_far <= rd_far();
+    end
 endmodule

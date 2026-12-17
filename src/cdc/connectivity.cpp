@@ -490,6 +490,9 @@ struct SignalBits {
     // A member of rows[i] can come from the same field of any row.
     int64_t stride = 0;
     int64_t count = 1;
+    // Read in the body of a called subroutine, where its name is looked up
+    // from the subroutine's declaration, not from the reader.
+    bool in_body = false;
 
     // Contiguous full rows share one interval. Keep partial fields separate.
     void mergeWholeRows() {
@@ -712,8 +715,11 @@ void collectReads(const slang::ast::Expression& expr, std::vector<SignalBits>& r
         for (const auto* arg : callReads(call))
             if (arg)
                 collectReads(*arg, reads);
+        const auto body = reads.size();
         for (const auto* read : subroutineReads(call))
             collectReads(*read, reads);
+        for (auto i = body; i < reads.size(); ++i)
+            reads[i].in_body = true;
         return;
     }
     default:
@@ -2561,6 +2567,52 @@ void reportPorts(const slang::ast::InstanceSymbol& inst, const std::unordered_ma
 }
 } // namespace
 
+// The signals that reads in a called subroutine's body name by `name` where
+// the reading block's scope names another signal or none by it: a module
+// function's `a`, called in a generate block that declares its own `a`.
+static std::vector<const slang::ast::ValueSymbol*>
+hiddenBodyReads(const std::vector<SignalBits>& reads, const std::string& name, const slang::ast::Scope& scope) {
+    using SK = slang::ast::SymbolKind;
+    std::vector<const slang::ast::ValueSymbol*> hidden;
+    const auto root = std::string_view(name).substr(0, name.find('.'));
+    const slang::ast::Symbol* visible = nullptr;
+    for (const auto* at = &scope; at && !visible; at = at->asSymbol().getParentScope()) {
+        visible = at->find(root);
+        if (at->asSymbol().kind == SK::InstanceBody)
+            break;
+    }
+    for (const auto& read : reads) {
+        if (!read.in_body || !read.symbol || read.name != name || read.symbol == visible ||
+            std::find(hidden.begin(), hidden.end(), read.symbol) != hidden.end())
+            continue;
+        const auto kind = read.symbol->getParentScope()->asSymbol().kind;
+        if (kind == SK::InstanceBody || kind == SK::GenerateBlock)
+            hidden.push_back(read.symbol);
+    }
+    return hidden;
+}
+
+// The flops feeding the bits `reads` read of `symbol`, found from where the
+// symbol is declared.
+static void resolveSymbol(const slang::ast::ValueSymbol& symbol, const std::vector<SignalBits>& reads,
+                          const std::unordered_map<std::string, FFNode*>& output_map, std::vector<FFNode*>& result,
+                          bool& has_comb) {
+    if (!g_instance_frame || !g_instance_facts || !g_walk_memo)
+        return;
+    std::vector<BitRange> ranges;
+    for (const auto& read : reads)
+        if (read.symbol == &symbol)
+            ranges.push_back(read.bits);
+    HierarchyWalk walk(output_map, *g_walk_memo, *g_instance_facts);
+    for (const auto& bits : merged(std::move(ranges))) {
+        const auto feed = walk.trace(*g_instance_frame, SignalBits{&symbol, {}, bits});
+        for (auto* ff : feed.flops)
+            if (std::find(result.begin(), result.end(), ff) == result.end())
+                result.push_back(ff);
+        has_comb |= feed.logic;
+    }
+}
+
 // The module body and generate scopes use the same rules for indexed
 // destinations and for controls shared with the data being written.
 static void processBlockEdges(
@@ -2607,6 +2659,13 @@ static void processBlockEdges(
             std::vector<FFNode*> resolved;
             bool logic = !control && value.computed;
             const auto ranges = readRanges(value.reads, name);
+            const auto hidden = hiddenBodyReads(value.reads, name, scope);
+            for (const auto* symbol : hidden)
+                resolveSymbol(*symbol, value.reads, output_map, resolved, logic);
+            const bool named =
+                hidden.empty() || std::any_of(value.reads.begin(), value.reads.end(), [&](const auto& read) {
+                    return read.name == name && std::find(hidden.begin(), hidden.end(), read.symbol) == hidden.end();
+                });
             // A generate-local wire can shadow a flop in the enclosing module.
             // A flop of a variable declared further out, written in this or an
             // enclosing generate scope, holds only the bits written there.
@@ -2614,9 +2673,9 @@ static void processBlockEdges(
             for (auto at = path; !walk && g_instance_frame && at.size() > g_instance_frame->path.size();
                  at.resize(at.rfind('.')))
                 walk = output_map.contains(at + "." + name);
-            if (walk)
+            if (named && walk)
                 resolveThroughHierarchy(name, path, ranges, output_map, resolved, logic);
-            else
+            else if (named)
                 resolveToFFs(name, ranges, path, output_map, port_map, wire_map, cont_assigns, resolved, logic, 0,
                              parent_port_chain);
             for (auto* source : resolved) {

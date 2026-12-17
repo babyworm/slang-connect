@@ -6,9 +6,12 @@
 //   * q_init: a local's declaration initializer, `logic t = a_init;`
 //   * q_bit:  a constant select keeps its bits: the function reads
 //     bus[0] (clk_a); bus[1] (clk_b) is no source
+//   * q_shadow: rd_shadow reads this module's a_shadow (clk_a) and is called
+//     in g_shadow, which declares its own a_shadow (clk_b): the source is the
+//     module's flop, found where the function is declared
 // None has a synchronizer, so each is an Ac_cdc01 VIOLATION, as the same read
 // written in the always block is.
-// Expected: 5 crossings, all VIOLATION, exit 5.
+// Expected: 6 crossings, all VIOLATION, exit 6.
 
 module func_body_read (
     input  logic clk_a,
@@ -69,5 +72,18 @@ module func_body_read (
         q_comb <= m;
         q_init <= rd_init();
         q_bit  <= rd_bit();
+    end
+
+    logic a_shadow, q_shadow;
+    always_ff @(posedge clk_a) a_shadow <= d;
+
+    function automatic logic rd_shadow();
+        return a_shadow;
+    endfunction
+
+    if (1) begin : g_shadow
+        logic a_shadow;
+        always_ff @(posedge clk_b) a_shadow <= d;
+        always_ff @(posedge clk_b) q_shadow <= rd_shadow();
     end
 endmodule

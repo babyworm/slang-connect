@@ -372,12 +372,11 @@ Dependency bootstrap:
   output arguments with what it reads. Paths through logic are marked
   combinational; a user function call the capturing flop assigns is logic
   unless its body only returns a signal, a select of one or an argument
-  that is no logic. Limits: logic inside the capturing `always_ff` is not
-  marked combinational; a function body's read is named as in the
-  function, so a same-named signal declared in the generate block that
-  calls it is taken instead. The walk runs only when the name maps find no
-  flop, and one query records at most 100000 new (instance, signal, bits)
-  keys.
+  that is no logic. A function body's read is looked up where the function
+  is declared, not in a calling generate block that declares a signal of
+  the same name. Limits: logic inside the capturing `always_ff` is not
+  marked combinational. The walk runs only when the name maps find no flop,
+  and one query records at most 100000 new (instance, signal, bits) keys.
 - Combinational logic in front of a crossing with no synchronizer (an
   `assign` alias included) keeps the `Ac_cdc01` VIOLATION (severity
   `high`); its recommendation adds `[Ac_cdc02, Ac_glitch01] combinational
