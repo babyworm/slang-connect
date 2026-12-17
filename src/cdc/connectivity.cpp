@@ -9,9 +9,11 @@
 #include "slang/ast/symbols/ParameterSymbols.h"
 #include "slang/ast/symbols/BlockSymbols.h"
 #include "slang/ast/symbols/VariableSymbols.h"
+#include "slang/ast/symbols/SubroutineSymbols.h"
 #include "slang/ast/TimingControl.h"
 #include "slang/ast/statements/MiscStatements.h"
 #include "slang/ast/statements/ConditionalStatements.h"
+#include "slang/ast/statements/LoopStatements.h"
 #include "slang/ast/expressions/MiscExpressions.h"
 #include "slang/ast/expressions/LiteralExpressions.h"
 #include "slang/ast/expressions/AssignmentExpressions.h"
@@ -1324,10 +1326,77 @@ void routeReads(const slang::ast::Expression& expr, BitRange want, Projection vi
         push(std::move(read), via);
 }
 
-bool computedValue(const slang::ast::Expression& expr) {
-    using EK = slang::ast::ExpressionKind;
-    const auto kind = expr.unwrapImplicitConversions().kind;
-    return kind == EK::UnaryOp || kind == EK::BinaryOp || kind == EK::Inside;
+// The value a function returns, or a task gives its output argument, when
+// that is all its body does (`return x;`, `f = x;` or `out = x;`, after
+// declarations without initializers); nullptr otherwise.
+const slang::ast::Expression* returnedValue(const slang::ast::SubroutineSymbol& sub) {
+    using namespace slang::ast;
+    const auto* body = &sub.getBody();
+    while (body->kind == StatementKind::Block)
+        body = &body->as<BlockStatement>().body;
+    auto items = body->kind == StatementKind::List ? body->as<StatementList>().list
+                                                   : std::span<const Statement* const>(&body, 1);
+    const Statement* only = nullptr;
+    for (const auto* item : items) {
+        if (item->kind == StatementKind::VariableDeclaration &&
+            !item->as<VariableDeclStatement>().symbol.getInitializer())
+            continue;
+        if (only)
+            return nullptr;
+        only = item;
+    }
+    if (const auto* ret = only ? only->as_if<ReturnStatement>() : nullptr)
+        return ret->expr;
+    const auto* stmt = only ? only->as_if<ExpressionStatement>() : nullptr;
+    const auto* assign = stmt ? stmt->expr.as_if<AssignmentExpression>() : nullptr;
+    const auto* target = assign && !assign->isCompound() ? assign->left().as_if<NamedValueExpression>() : nullptr;
+    if (!target)
+        return nullptr;
+    const auto* formal = target->symbol.as_if<FormalArgumentSymbol>();
+    return &target->symbol == sub.returnValVar || (formal && formal->direction == ArgumentDirection::Out)
+               ? &assign->right()
+               : nullptr;
+}
+
+// Logic: an operator, or a user function that does more than return a
+// signal or a select of one (a module signal, or an argument that is no
+// logic itself), as the same value written in place would be.
+bool computedValue(const slang::ast::Expression& expr, int depth = 0) {
+    using namespace slang::ast;
+    using EK = ExpressionKind;
+    const auto& value = expr.unwrapImplicitConversions();
+    if (value.kind != EK::Call)
+        return value.kind == EK::UnaryOp || value.kind == EK::BinaryOp || value.kind == EK::Inside;
+    const auto& call = value.as<CallExpression>();
+    if (call.isSystemCall())
+        return false;
+    const auto* sub = std::get<0>(call.subroutine);
+    const auto* result = sub && depth < 8 ? returnedValue(*sub) : nullptr;
+    if (!result || computedValue(*result, depth + 1))
+        return true;
+    const auto* root = &result->unwrapImplicitConversions();
+    while (true) {
+        if (const auto* member = root->as_if<MemberAccessExpression>())
+            root = &member->value();
+        else if (const auto* element = root->as_if<ElementSelectExpression>())
+            root = &element->value();
+        else if (const auto* range = root->as_if<RangeSelectExpression>())
+            root = &range->value();
+        else
+            break;
+    }
+    const auto* ref = root->as_if<NamedValueExpression>();
+    if (!ref)
+        return false;
+    const auto formals = sub->getArguments();
+    for (size_t i = 0; i < formals.size() && i < call.arguments().size(); ++i)
+        if (&ref->symbol == formals[i])
+            return !call.arguments()[i] || computedValue(*call.arguments()[i], depth + 1);
+    // A local holds what the body computed into it.
+    for (const auto* scope = ref->symbol.getParentScope(); scope; scope = scope->asSymbol().getParentScope())
+        if (&scope->asSymbol() == sub)
+            return true;
+    return false;
 }
 
 struct BlockValue {

@@ -370,9 +370,10 @@ Dependency bootstrap:
   reads, through nested calls; the body of a package, class or interface
   subroutine is not followed. A task called as a statement writes its
   output arguments with what it reads. Paths through logic are marked
-  combinational. Limits: logic inside the capturing `always_ff` is not
-  marked combinational, nor is a function call the capturing flop assigns,
-  whatever its body computes; a function body's read is named as in the
+  combinational; a user function call the capturing flop assigns is logic
+  unless its body only returns a signal, a select of one or an argument
+  that is no logic. Limits: logic inside the capturing `always_ff` is not
+  marked combinational; a function body's read is named as in the
   function, so a same-named signal declared in the generate block that
   calls it is taken instead. The walk runs only when the name maps find no
   flop, and one query records at most 100000 new (instance, signal, bits)
