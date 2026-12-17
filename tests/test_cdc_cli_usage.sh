@@ -597,6 +597,10 @@ file_lacks "$W/fbr/cdc_report.json" '"source": "func_body_read.g_shadow.a_shadow
 # which crashed on a call with constant arguments
 run func_body_ext 6 --top func_body_read "$F/func_body_read.sv" -o "$W/fbx" --format json --extended-checks -q
 has func_body_ext out "VIOLATION-6 [Ac_cdc01] func_body_read.a_shadow (clk_a) -> func_body_read.g_shadow.q_shadow (clk_b)"
+# --extended-checks: a gated clock whose enable is a system function's value
+# (it crashed folding that value at the design root)
+run time_gated_ext 1 --top time_gated_clock "$U/time_gated_clock.sv" -o "$W/tg" --format json --extended-checks -q
+has time_gated_ext out "VIOLATION-CLKMUX-1 [Ac_cdc05] time_gated_clock.gclk -> time_gated_clock.q (gclk)"
 # A task's output argument is written with what the task reads
 run task_output 4 --top task_output_read "$F/task_output_read.sv" -o "$W/fbr" --format json
 crossing '"source": "task_output_read.a_body", "dest": "task_output_read.q_body",.*"path": \["a_body"\],.*"source_line": 23,'

@@ -98,8 +98,9 @@ provenance, `--sync-cell` (`sync_cell.sv`), `--glitch-free-mux-cell`
 parameter-selected clocks that are not Ac_cdc05 muxes
 (`param_clock_select.sv`), a top named like a built-in sync cell that keeps
 its VIOLATION (`top_named_sync.sv`), SDC pins inside generate-for entries
-(`generate_pins.sv`), and the 254 cap on the findings exit code
-(`many_violations.sv`).
+(`generate_pins.sv`), the 254 cap on the findings exit code
+(`many_violations.sv`), and `--extended-checks` on a gated clock whose
+enable is a system function's value (`time_gated_clock.sv`).
 
 ## "No false positive" guards
 
