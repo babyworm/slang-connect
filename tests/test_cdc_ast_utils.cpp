@@ -22,6 +22,7 @@
 #include "slang/ast/symbols/MemberSymbols.h"
 #include "slang/ast/symbols/BlockSymbols.h"
 #include "slang/ast/expressions/AssignmentExpressions.h"
+#include "slang/ast/expressions/CallExpression.h"
 #include "slang/ast/statements/MiscStatements.h"
 #include "slang/ast/statements/ConditionalStatements.h"
 
@@ -480,4 +481,44 @@ TEST_CASE("splitAssignmentTargets: a copy is a target fed by one unchanged signa
     CHECK(spans[15] == BitSpan{0, 1, 2});
     CHECK(spans[16] == BitSpan{2, 1, 4});
     CHECK(spans[17] == BitSpan{0, 2, 4});
+}
+
+TEST_CASE("subroutineReads: one read per signal bits, and indices fixed by constant arguments",
+          "[cdc][ast_utils][subroutine]") {
+    const char* source = R"(
+        module sr(input logic clk, input logic [3:0] d, input int sel, output logic q, r, s, t);
+            logic [3:0] k;
+            always_ff @(posedge clk) k <= d;
+            function automatic logic many(); return k[1] ^ k[1] ^ k[1] ^ k[2]; endfunction
+            function automatic logic pick(input int i); return k[i]; endfunction
+            function automatic logic pass(input int i); return pick(i + 1); endfunction
+            always_ff @(posedge clk) q <= many();
+            always_ff @(posedge clk) r <= pick(3);
+            always_ff @(posedge clk) s <= pass(1);
+            always_ff @(posedge clk) t <= pick(sel);
+        endmodule
+    )";
+    auto compiled = testutils::cdc::compileInlineSV(source, "subroutine_reads");
+    REQUIRE(compiled);
+    std::vector<const slang::ast::CallExpression*> calls;
+    for (const auto* assign : alwaysAssignments(compiled))
+        if (const auto* call = assign->right().unwrapImplicitConversions().as_if<slang::ast::CallExpression>())
+            calls.push_back(call);
+    REQUIRE(calls.size() == 4);
+    const sv_cdccheck::SubroutineReadsCache cache;
+    for (int pass = 0; pass < 2; ++pass) {
+        // k[1] read three times is one read.
+        CHECK(sv_cdccheck::subroutineReads(*calls[0]).size() == 2);
+        for (const auto [call, bit] : {std::pair{calls[1], 3}, std::pair{calls[2], 2}}) {
+            const auto reads = sv_cdccheck::subroutineReads(*call);
+            REQUIRE(reads.size() == 1);
+            REQUIRE(reads[0].fixed.size() == 1);
+            CHECK(reads[0].fixed[0].second == bit);
+        }
+        // A run-time argument fixes nothing: the whole of k is read.
+        const auto whole = sv_cdccheck::subroutineReads(*calls[3]);
+        REQUIRE(whole.size() == 1);
+        CHECK(whole[0].fixed.empty());
+        CHECK(whole[0].expr->kind == slang::ast::ExpressionKind::NamedValue);
+    }
 }

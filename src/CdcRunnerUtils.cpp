@@ -487,6 +487,8 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
                                                   const CdcInputs& inputs) {
     compilation.getRoot();
     compilation.getAllDiagnostics();
+    // Function bodies are summarized once for the whole analysis.
+    const sv_cdccheck::SubroutineReadsCache subroutineReads;
 
     if (!opts.quiet)
         std::cout << "svlens cdc: Design elaborated successfully.\n";

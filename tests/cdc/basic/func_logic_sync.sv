@@ -7,20 +7,24 @@
 //   * s2_mid  <= inv_s1();    logic between the stages: no synchronizer,
 //     VIOLATION (as `s2 <= !s1`; INFO while the body was read as a copy)
 //   * s2_copy <= pass(s1_copy); a copy between the stages: INFO two_ff
+//   * s1_local <= cp_local(a_local); returns a local it set to its
+//     argument: a copy, INFO two_ff (was CAUTION Ac_cdc02)
 // Each source has its own clock, so no two crossings share a domain pair.
-// Expected: 4 crossings, 1 VIOLATION, 2 CAUTION, 1 INFO, exit 1.
+// Expected: 5 crossings, 1 VIOLATION, 2 CAUTION, 2 INFO, exit 1.
 
 module func_logic_sync (
     input  logic clk_a,
     input  logic clk_c,
     input  logic clk_d,
     input  logic clk_e,
+    input  logic clk_f,
     input  logic clk_b,
     input  logic d,
     output logic q_body,
     output logic q_arg,
     output logic q_mid,
-    output logic q_copy
+    output logic q_copy,
+    output logic q_local
 );
     logic a_body, a_arg, a_mid, a_copy;
     always_ff @(posedge clk_a) a_body <= d;
@@ -61,4 +65,19 @@ module func_logic_sync (
     assign q_arg  = s2_arg;
     assign q_mid  = s2_mid;
     assign q_copy = s2_copy;
+
+    logic a_local, s1_local, s2_local;
+    always_ff @(posedge clk_f) a_local <= d;
+
+    function automatic logic cp_local(input logic x);
+        logic t = 1'b0;
+        t = x;
+        return t;
+    endfunction
+
+    always_ff @(posedge clk_b) begin
+        s1_local <= cp_local(a_local);
+        s2_local <= s1_local;
+    end
+    assign q_local = s2_local;
 endmodule

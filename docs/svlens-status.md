@@ -368,11 +368,17 @@ Dependency bootstrap:
   nets in different generate blocks are distinct. A function call reads its
   arguments (`$bits`-like queries excepted) and the module signals its body
   reads, through nested calls; the body of a package, class or interface
-  subroutine is not followed. A task called as a statement writes its
-  output arguments with what it reads. Paths through logic are marked
-  combinational; a user function call the capturing flop assigns is logic
-  unless its body only returns a signal, a select of one or an argument
-  that is no logic. A function body's read is looked up where the function
+  subroutine is not followed. A body read behind an index reads the bits
+  the call's constant arguments select (`rd(i)` with a genvar `i` and
+  `return q[k];` reads `q[i]`), and the whole signal otherwise (a
+  run-time argument, an argument the body changes, a recursive call). A task
+  called as a statement writes each output argument with what it reads,
+  or, when its body only sets that output to a constant or to an input
+  argument of the same width, with that alone. Paths through logic are
+  marked combinational; a user function call the capturing flop assigns is
+  logic unless its body only returns a signal, a select of one or an
+  argument that is no logic, possibly through locals assigned in turn
+  before. A function body's read is looked up where the function
   is declared, not in a calling generate block that declares a signal of
   the same name. Limits: logic inside the capturing `always_ff` is not
   marked combinational. The walk runs only when the name maps find no flop,

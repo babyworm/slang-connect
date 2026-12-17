@@ -394,7 +394,8 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<F
             } else if (expr.kind == slang::ast::ExpressionKind::Call) {
                 splitCallOutputs(expr.as<slang::ast::CallExpression>(),
                                  [&](const slang::ast::AssignmentExpression&, std::string lhs_name,
-                                     std::vector<std::string> rhs_signals, const slang::ast::Expression& target) {
+                                     std::vector<std::string> rhs_signals, const slang::ast::Expression& target,
+                                     const slang::ast::Expression&) {
                                      FFAssignInfo info;
                                      info.target = &target;
                                      info.lhs_name = std::move(lhs_name);

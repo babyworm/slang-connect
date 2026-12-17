@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -13,6 +14,8 @@
 
 namespace slang::ast {
 class CallExpression;
+class SubroutineSymbol;
+class ValueSymbol;
 class EvalContext;
 class GenerateBlockSymbol;
 } // namespace slang::ast
@@ -32,12 +35,55 @@ std::string generateBlockName(const slang::ast::GenerateBlockSymbol& block);
 /// ($bits, $size, $left, ...).
 std::span<const slang::ast::Expression* const> callReads(const slang::ast::CallExpression& call);
 
+/// A dynamic index (a select's selector or bound) and the constant a call's
+/// arguments give it.
+using FixedIndex = std::pair<const slang::ast::Expression*, int32_t>;
+
+/// One read in a called subroutine's body: the expression, and the dynamic
+/// indices in it that the call's constant arguments fix.
+struct BodyRead {
+    const slang::ast::Expression* expr = nullptr;
+    std::vector<FixedIndex> fixed;
+};
+
 /// The reads of module signals in the body of the user function or task a
-/// call runs, and in the bodies of those it calls in turn (each once): a
-/// function's result can depend on them as on its arguments. Its arguments
-/// and locals are not module signals. Only a subroutine declared in a module
-/// is read; one of a package, class or interface gives none.
-std::vector<const slang::ast::Expression*> subroutineReads(const slang::ast::CallExpression& call);
+/// call runs, and in the bodies of those it calls in turn: a function's
+/// result can depend on them as on its arguments. Its arguments and locals
+/// are not module signals. A read behind a dynamic index reads the whole
+/// signal, unless the index is fixed by constant arguments (`rd(3)` with
+/// `return q[k];` reads q[3]: see FixedIndices). Only a subroutine declared
+/// in a module is read; one of a package, class or interface gives none.
+std::vector<BodyRead> subroutineReads(const slang::ast::CallExpression& call);
+
+/// While alive, the selects in selectedIndices() (and so the bits a read
+/// names) take these indices as the given constants.
+class FixedIndices {
+public:
+    explicit FixedIndices(std::span<const FixedIndex> fixed);
+    ~FixedIndices();
+    FixedIndices(const FixedIndices&) = delete;
+    FixedIndices& operator=(const FixedIndices&) = delete;
+
+private:
+    std::span<const FixedIndex> saved_;
+};
+
+struct SubroutineReadsCacheData;
+
+/// While alive, subroutineReads() keeps what it finds per subroutine and per
+/// call. Install one around the analysis of one compilation; without one,
+/// every call walks its subroutine bodies again.
+class SubroutineReadsCache {
+public:
+    SubroutineReadsCache();
+    ~SubroutineReadsCache();
+    SubroutineReadsCache(const SubroutineReadsCache&) = delete;
+    SubroutineReadsCache& operator=(const SubroutineReadsCache&) = delete;
+
+private:
+    std::unique_ptr<SubroutineReadsCacheData> data_;
+    SubroutineReadsCacheData* saved_;
+};
 
 /// Elaboration puts named pattern elements in declaration order.
 std::span<const slang::ast::Expression* const> positionalOperands(const slang::ast::Expression& expr);
@@ -102,13 +148,26 @@ void splitAssignmentTargets(
     const std::function<void(std::string, std::vector<std::string>, const slang::ast::Expression& target,
                              const slang::ast::Expression* rhs)>& emit);
 
+/// The value a subroutine body leaves in @p target (its return value
+/// variable or an output argument) when all the body does, outside any
+/// branch or loop, is assign its locals, return value and outputs and
+/// return: the value last assigned, a local holding a plain copy of another
+/// value standing for that value. nullptr when the body does anything else
+/// or never assigns @p target.
+const slang::ast::Expression* subroutineResult(const slang::ast::SubroutineSymbol& sub,
+                                               const slang::ast::ValueSymbol& target);
+
 /// splitAssignmentTargets for the output arguments of a task or function
-/// called as a statement: each target is written with what the call reads,
-/// its input arguments and its body's reads (subroutineReads).
+/// called as a statement. Each target is written with what the call reads
+/// (its input arguments and its body's reads, subroutineReads), passed as
+/// `value`, unless the body sets that output to a constant or copies an
+/// input argument of the same width to it (subroutineResult): then `value`
+/// is that constant or that argument's actual.
 void splitCallOutputs(
     const slang::ast::CallExpression& call,
     const std::function<void(const slang::ast::AssignmentExpression& output, std::string lhs_name,
-                             std::vector<std::string> rhs_signals, const slang::ast::Expression& target)>& emit);
+                             std::vector<std::string> rhs_signals, const slang::ast::Expression& target,
+                             const slang::ast::Expression& value)>& emit);
 
 /// True when @p expr copies one signal unchanged: a variable, net or struct
 /// member reference, or one constant-index bit of it, through

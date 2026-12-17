@@ -70,9 +70,10 @@ anyway) on every rule.
 | `Ac_cdc01` | missing synchronizer behind logic at a module boundary | `64_xor_boundary_logic` (8 VIOL), `63_xor_uart_capture` (3 VIOL) | `64_xor_boundary_logic` `u_rx_same` (same clock, no crossing) |
 | `Ac_cdc01` | missing synchronizer behind logic (stays a VIOLATION; the recommendation adds Ac_cdc02) | `65_xor_comb_unsynced` (4 VIOL) | `66_xor_port_expr_sync` (synchronized: 2 CAUT Ac_cdc02) |
 | `Ac_cdc01` | missing synchronizer, the source read in a module function's body (directly, through a nested call or an always_comb, or called in a generate block that declares a signal of the same name) | `func_body_read` (6 VIOL; `test_cdc_cli_usage.sh` checks each source and its line) | `neg_func_body_read` (formals, locals, a package variable, a same-domain bit and a calling generate block's same-named signal are no source; 2 INFO two_ff, one with a function as the second stage's input) |
-| `Ac_cdc01` | missing synchronizer, the flop written through a task's output argument (body read, input argument, always_comb) | `task_output_read` (3 VIOL; `test_cdc_cli_usage.sh` checks each source and its line) | `task_output_read` `s1` (a task writing a 2-FF synchronizer's first stage: 1 INFO two_ff) |
+| `Ac_cdc01` | missing synchronizer, the flop written through a task's output argument (body read, input argument, always_comb, one bit of a net) | `task_output_read` (4 VIOL; `test_cdc_cli_usage.sh` checks each source and its line) | `task_output_read` `s1` (a task writing a 2-FF synchronizer's first stage: 1 INFO two_ff); `task_split_outputs` (each output takes only the input copied to it: 1 INFO two_ff, no crossing into the other output) |
+| `Ac_cdc01` | missing synchronizer, a function body's `q[k]` read with constant arguments (genvar, literal, through a nested call, part-select) | `func_index_arg` (58 VIOL: one bit per call; a run-time argument, an index the body changes, recursion read all of q) | `func_index_arg` (no call reads the bits it does not select; a flop named like the index argument is not read) |
 | `Ac_cdc02` | combinational logic before sync FF | `05_comb_before_sync` (1 CAUT), `66_xor_port_expr_sync` (2 CAUT, logic in a port connection) | `28_neg_ac_cdc02_clean_path` (1 INFO) |
-| `Ac_cdc02` | a function that computes (`!a` in its body, `!x` of its argument) at a synchronizer input | `func_logic_sync` (2 CAUT) | `func_logic_sync` `s2_copy` (a function returning its argument between the stages: 1 INFO two_ff); `s2_mid` (logic between the stages: 1 VIOL) |
+| `Ac_cdc02` | a function that computes (`!a` in its body, `!x` of its argument) at a synchronizer input | `func_logic_sync` (2 CAUT) | `func_logic_sync` `s2_copy` (a function returning its argument between the stages) and `s1_local` (returning a local set to its argument): 2 INFO two_ff; `s2_mid` (logic between the stages: 1 VIOL) |
 | `Ac_cdc03` | reconvergence (multiple bits, same domain pair) | `12_multi_crossing_mixed` (2 CAUT + 1 VIOL) | `29_neg_ac_cdc03_distinct_pairs` (Ac_cdc03 silent; fan-out CAUT fires instead) |
 | `Ac_cdc06` | FF-generated async reset crossing requiring deassertion review | `19_missing_reset_sync` (1 CAUT), `inverted_reset_alias` (runner CAUT) | `30_neg_ac_cdc06_synced_reset` (1 INFO); conditional/overwritten inversion unit tests stay unresolved |
 | `Ac_cdc11` | source signal crosses to multiple async domains | `20_fanout_mixed_sync` (1 VIOL + 1 CAUT) | `03_two_ff_sync` (1 INFO, single dest) |
@@ -97,8 +98,9 @@ provenance, `--sync-cell` (`sync_cell.sv`), `--glitch-free-mux-cell`
 parameter-selected clocks that are not Ac_cdc05 muxes
 (`param_clock_select.sv`), a top named like a built-in sync cell that keeps
 its VIOLATION (`top_named_sync.sv`), SDC pins inside generate-for entries
-(`generate_pins.sv`), and the 254 cap on the findings exit code
-(`many_violations.sv`).
+(`generate_pins.sv`), the 254 cap on the findings exit code
+(`many_violations.sv`), and `--extended-checks` on a gated clock whose
+enable is a system function's value (`time_gated_clock.sv`).
 
 ## "No false positive" guards
 

@@ -716,8 +716,10 @@ void collectReads(const slang::ast::Expression& expr, std::vector<SignalBits>& r
             if (arg)
                 collectReads(*arg, reads);
         const auto body = reads.size();
-        for (const auto* read : subroutineReads(call))
-            collectReads(*read, reads);
+        for (const auto& read : subroutineReads(call)) {
+            const FixedIndices fixed(read.fixed);
+            collectReads(*read.expr, reads);
+        }
         for (auto i = body; i < reads.size(); ++i)
             reads[i].in_body = true;
         return;
@@ -1025,7 +1027,8 @@ void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_pa
                         continue;
                     last = write.assignment;
                     Driver source;
-                    source.value = &write.assignment->right();
+                    // A task's output argument is written with the value the call gives it.
+                    source.value = write.assignment->isLValueArg() ? write.value : &write.assignment->right();
                     source.guards = write.guards;
                     if (block.procedureKind == PK::AlwaysComb && !write.assignment->isCompound() &&
                         !write.assignment->isNonBlocking()) {
@@ -1368,38 +1371,6 @@ void routeReads(const slang::ast::Expression& expr, BitRange want, Projection vi
         push(std::move(read), via);
 }
 
-// The value a function returns, or a task gives its output argument, when
-// that is all its body does (`return x;`, `f = x;` or `out = x;`, after
-// declarations without initializers); nullptr otherwise.
-const slang::ast::Expression* returnedValue(const slang::ast::SubroutineSymbol& sub) {
-    using namespace slang::ast;
-    const auto* body = &sub.getBody();
-    while (body->kind == StatementKind::Block)
-        body = &body->as<BlockStatement>().body;
-    auto items = body->kind == StatementKind::List ? body->as<StatementList>().list
-                                                   : std::span<const Statement* const>(&body, 1);
-    const Statement* only = nullptr;
-    for (const auto* item : items) {
-        if (item->kind == StatementKind::VariableDeclaration &&
-            !item->as<VariableDeclStatement>().symbol.getInitializer())
-            continue;
-        if (only)
-            return nullptr;
-        only = item;
-    }
-    if (const auto* ret = only ? only->as_if<ReturnStatement>() : nullptr)
-        return ret->expr;
-    const auto* stmt = only ? only->as_if<ExpressionStatement>() : nullptr;
-    const auto* assign = stmt ? stmt->expr.as_if<AssignmentExpression>() : nullptr;
-    const auto* target = assign && !assign->isCompound() ? assign->left().as_if<NamedValueExpression>() : nullptr;
-    if (!target)
-        return nullptr;
-    const auto* formal = target->symbol.as_if<FormalArgumentSymbol>();
-    return &target->symbol == sub.returnValVar || (formal && formal->direction == ArgumentDirection::Out)
-               ? &assign->right()
-               : nullptr;
-}
-
 // Logic: an operator, or a user function that does more than return a
 // signal or a select of one (a module signal, or an argument that is no
 // logic itself), as the same value written in place would be.
@@ -1413,7 +1384,17 @@ bool computedValue(const slang::ast::Expression& expr, int depth = 0) {
     if (call.isSystemCall())
         return false;
     const auto* sub = std::get<0>(call.subroutine);
-    const auto* result = sub && depth < 8 ? returnedValue(*sub) : nullptr;
+    // A function's value is its return value; a task's, its one output.
+    const ValueSymbol* target = sub ? sub->returnValVar : nullptr;
+    if (sub && !target) {
+        std::vector<const ValueSymbol*> outputs;
+        for (const auto* formal : sub->getArguments())
+            if (formal->direction == ArgumentDirection::Out)
+                outputs.push_back(formal);
+        if (outputs.size() == 1)
+            target = outputs.front();
+    }
+    const auto* result = target && depth < 8 ? subroutineResult(*sub, *target) : nullptr;
     if (!result || computedValue(*result, depth + 1))
         return true;
     const auto* root = &result->unwrapImplicitConversions();
