@@ -2499,7 +2499,13 @@ static void processBlockEdges(
             bool logic = !control && value.computed;
             const auto ranges = readRanges(value.reads, name);
             // A generate-local wire can shadow a flop in the enclosing module.
-            if (g_instance_frame && path != g_instance_frame->path && scope.find(name))
+            // A flop of a variable declared further out, written in this or an
+            // enclosing generate scope, holds only the bits written there.
+            bool walk = g_instance_frame && path != g_instance_frame->path && scope.find(name);
+            for (auto at = path; !walk && g_instance_frame && at.size() > g_instance_frame->path.size();
+                 at.resize(at.rfind('.')))
+                walk = output_map.contains(at + "." + name);
+            if (walk)
                 resolveThroughHierarchy(name, path, ranges, output_map, resolved, logic);
             else
                 resolveToFFs(name, ranges, path, output_map, port_map, wire_map, cont_assigns, resolved, logic, 0,

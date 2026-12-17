@@ -176,12 +176,11 @@ entry's label and index (`g_ch[0]`), and `genblk<n>` for an unlabeled block
 (`genblk2[0]` for an entry of an unlabeled loop). A variable declared outside
 the generate scope that writes it is one flop per writing scope: `q[i]`
 written in loop `g_ch` is `top.g_ch[0].q`, `top.g_ch[1].q`, and so on. A read
-of `q` from a scope that writes no part of `q` is fed by the flops that write
-the bits it reads: `z <= q` crosses from both, `z <= q[1]` from
-`top.g_ch[1].q` only. Limits: a read from a scope that writes `q` itself
-resolves to that scope's own flop, and a read in the module of a variable the
-module body also writes resolves to the body's flop alone; crossings from the
-other writers are missed. Before
+of `q` is fed by the flops that write the bits it reads: `z <= q` crosses
+from both, `z <= q[1]` from `top.g_ch[1].q` only. This holds wherever the
+read is, also in the module body or a generate scope that writes other bits
+of `q`, or in a scope nested inside one; only the bits the reading scope
+writes come from its own flop. Before
 v0.4.0 a loop entry was `genblk<slot>`, shared by every loop.
 
 - `source_domain`
