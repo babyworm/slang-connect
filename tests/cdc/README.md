@@ -69,6 +69,7 @@ anyway) on every rule.
 | `Ac_cdc01` | single-stage destination FF (insufficient) | `14_single_ff_only` (1 VIOL) | `04_three_ff_sync` (1 INFO) |
 | `Ac_cdc01` | missing synchronizer behind logic at a module boundary | `64_xor_boundary_logic` (8 VIOL), `63_xor_uart_capture` (3 VIOL) | `64_xor_boundary_logic` `u_rx_same` (same clock, no crossing) |
 | `Ac_cdc01` | missing synchronizer behind logic (stays a VIOLATION; the recommendation adds Ac_cdc02) | `65_xor_comb_unsynced` (4 VIOL) | `66_xor_port_expr_sync` (synchronized: 2 CAUT Ac_cdc02) |
+| `Ac_cdc01` | missing synchronizer, the source read in a module function's body (directly, through a nested call or an always_comb) | `func_body_read` (5 VIOL; `test_cdc_cli_usage.sh` checks each source and its line) | `neg_func_body_read` (formals, locals, a package variable and a same-domain bit are no source; 2 INFO two_ff, one with a function as the second stage's input) |
 | `Ac_cdc02` | combinational logic before sync FF | `05_comb_before_sync` (1 CAUT), `66_xor_port_expr_sync` (2 CAUT, logic in a port connection) | `28_neg_ac_cdc02_clean_path` (1 INFO) |
 | `Ac_cdc03` | reconvergence (multiple bits, same domain pair) | `12_multi_crossing_mixed` (2 CAUT + 1 VIOL) | `29_neg_ac_cdc03_distinct_pairs` (Ac_cdc03 silent; fan-out CAUT fires instead) |
 | `Ac_cdc06` | FF-generated async reset crossing requiring deassertion review | `19_missing_reset_sync` (1 CAUT), `inverted_reset_alias` (runner CAUT) | `30_neg_ac_cdc06_synced_reset` (1 INFO); conditional/overwritten inversion unit tests stay unresolved |

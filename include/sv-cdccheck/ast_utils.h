@@ -32,13 +32,21 @@ std::string generateBlockName(const slang::ast::GenerateBlockSymbol& block);
 /// ($bits, $size, $left, ...).
 std::span<const slang::ast::Expression* const> callReads(const slang::ast::CallExpression& call);
 
+/// The reads of module signals in the body of the user function or task a
+/// call runs, and in the bodies of those it calls in turn (each once): a
+/// function's result can depend on them as on its arguments. Its arguments
+/// and locals are not module signals. Only a subroutine declared in a module
+/// is read; one of a package, class or interface gives none.
+std::vector<const slang::ast::Expression*> subroutineReads(const slang::ast::CallExpression& call);
+
 /// Elaboration puts named pattern elements in declaration order.
 std::span<const slang::ast::Expression* const> positionalOperands(const slang::ast::Expression& expr);
 
 /// Collect all referenced signal names from an expression (RHS of assignment).
 /// Handles NamedValue, HierarchicalValue, UnaryOp, BinaryOp, ConditionalOp,
-/// Concatenation, ElementSelect, RangeSelect, Conversion and the arguments
-/// a function call reads (callReads).
+/// Concatenation, ElementSelect, RangeSelect, Conversion, the arguments a
+/// function call reads (callReads) and the module signals its body reads
+/// (subroutineReads).
 void collectReferencedSignals(const slang::ast::Expression& expr,
                               std::vector<std::string>& signals);
 

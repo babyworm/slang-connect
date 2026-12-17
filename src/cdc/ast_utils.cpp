@@ -13,6 +13,9 @@
 #include "slang/ast/EvalContext.h"
 #include "slang/ast/ASTVisitor.h"
 #include "slang/ast/symbols/BlockSymbols.h"
+#include "slang/ast/symbols/CompilationUnitSymbols.h"
+#include "slang/ast/symbols/InstanceSymbols.h"
+#include "slang/ast/symbols/SubroutineSymbols.h"
 #include "slang/ast/types/Type.h"
 
 #include <algorithm>
@@ -110,6 +113,144 @@ std::span<const slang::ast::Expression* const> callReads(const slang::ast::CallE
             return {};
     }
     return call.arguments();
+}
+
+namespace {
+
+// A net or variable of an instance: declared in its body or in a generate
+// block there, not in a subroutine, a block, a class or a package.
+bool instanceSignal(const slang::ast::Symbol& symbol) {
+    using SK = slang::ast::SymbolKind;
+    for (const auto* scope = symbol.getParentScope(); scope; scope = scope->asSymbol().getParentScope()) {
+        const auto kind = scope->asSymbol().kind;
+        if (kind == SK::InstanceBody)
+            return true;
+        if (kind != SK::GenerateBlock && kind != SK::GenerateBlockArray)
+            return false;
+    }
+    return false;
+}
+
+// Declared in a module, where its body names the signals the module's
+// always blocks name. A package, class or interface subroutine sees none
+// of the caller's signals by those names, so its body is not read.
+bool moduleSubroutine(const slang::ast::SubroutineSymbol& sub) {
+    using SK = slang::ast::SymbolKind;
+    for (const auto* scope = sub.getParentScope(); scope; scope = scope->asSymbol().getParentScope()) {
+        const auto& symbol = scope->asSymbol();
+        if (symbol.kind == SK::InstanceBody)
+            return symbol.as<slang::ast::InstanceBodySymbol>().getDefinition().definitionKind ==
+                   slang::ast::DefinitionKind::Module;
+        if (symbol.kind != SK::GenerateBlock && symbol.kind != SK::GenerateBlockArray)
+            return false;
+    }
+    return false;
+}
+
+class SubroutineBodyReads : public slang::ast::ASTVisitor<SubroutineBodyReads, true, true> {
+public:
+    std::vector<const slang::ast::Expression*> reads;
+
+    void enter(const slang::ast::CallExpression& call) {
+        if (call.isSystemCall())
+            return;
+        const auto* sub = std::get<0>(call.subroutine);
+        if (!sub || !moduleSubroutine(*sub) || std::find(entered_.begin(), entered_.end(), sub) != entered_.end())
+            return;
+        entered_.push_back(sub);
+        sub->getBody().visit(*this);
+    }
+
+    void handle(const slang::ast::CallExpression& call) {
+        for (const auto* arg : callReads(call))
+            if (arg)
+                arg->visit(*this);
+        enter(call);
+    }
+    void handle(const slang::ast::VariableDeclStatement& decl) {
+        if (const auto* init = decl.symbol.getInitializer())
+            init->visit(*this);
+    }
+    void handle(const slang::ast::AssignmentExpression& assign) {
+        // A written target is no read, but its dynamic index is, and
+        // `x += y` reads x.
+        if (assign.isCompound())
+            assign.left().visit(*this);
+        else
+            writeIndices(assign.left());
+        assign.right().visit(*this);
+    }
+    void handle(const slang::ast::NamedValueExpression& expr) { read(expr); }
+    void handle(const slang::ast::HierarchicalValueExpression& expr) { read(expr); }
+    void handle(const slang::ast::MemberAccessExpression& expr) { read(expr); }
+    void handle(const slang::ast::ElementSelectExpression& expr) { read(expr); }
+    void handle(const slang::ast::RangeSelectExpression& expr) { read(expr); }
+
+private:
+    // What a select or member chain selects from; its dynamic indices,
+    // which may read locals, go to `indices`.
+    static const slang::ast::Expression& chainBase(const slang::ast::Expression& expr,
+                                                   std::vector<const slang::ast::Expression*>& indices) {
+        using EK = slang::ast::ExpressionKind;
+        const auto* part = &expr;
+        while (true) {
+            if (part->kind == EK::MemberAccess) {
+                part = &part->as<slang::ast::MemberAccessExpression>().value();
+            } else if (part->kind == EK::ElementSelect) {
+                const auto& select = part->as<slang::ast::ElementSelectExpression>();
+                if (!select.selector().getConstant())
+                    indices.push_back(&select.selector());
+                part = &select.value();
+            } else if (part->kind == EK::RangeSelect) {
+                const auto& select = part->as<slang::ast::RangeSelectExpression>();
+                for (const auto* bound : {&select.left(), &select.right()})
+                    if (!bound->getConstant())
+                        indices.push_back(bound);
+                part = &select.value();
+            } else {
+                return *part;
+            }
+        }
+    }
+
+    void writeIndices(const slang::ast::Expression& target) {
+        if (target.kind == slang::ast::ExpressionKind::Concatenation) {
+            for (const auto* operand : target.as<slang::ast::ConcatenationExpression>().operands())
+                if (operand)
+                    writeIndices(*operand);
+            return;
+        }
+        std::vector<const slang::ast::Expression*> indices;
+        chainBase(target, indices);
+        for (const auto* index : indices)
+            index->visit(*this);
+    }
+
+    // A read of a module signal keeps its constant selects, so it names the
+    // same bits a direct read would; behind a dynamic index it reads all of
+    // the signal, and the index is read on its own, as it may be a local.
+    void read(const slang::ast::Expression& expr) {
+        using EK = slang::ast::ExpressionKind;
+        std::vector<const slang::ast::Expression*> indices;
+        const auto& base = chainBase(expr, indices);
+        if (base.kind == EK::HierarchicalValue ||
+            (base.kind == EK::NamedValue && instanceSignal(base.as<slang::ast::NamedValueExpression>().symbol)))
+            reads.push_back(indices.empty() ? &expr : &base);
+        else if (base.kind != EK::NamedValue)
+            base.visit(*this);
+        for (const auto* index : indices)
+            index->visit(*this);
+    }
+
+    std::vector<const slang::ast::SubroutineSymbol*> entered_;
+};
+
+} // namespace
+
+std::vector<const slang::ast::Expression*> subroutineReads(const slang::ast::CallExpression& call) {
+    SubroutineBodyReads walk;
+    walk.enter(call);
+    return std::move(walk.reads);
 }
 
 std::span<const slang::ast::Expression* const> positionalOperands(const slang::ast::Expression& expr) {
@@ -233,11 +374,15 @@ void collectReferencedSignals(const slang::ast::Expression& expr,
             collectReferencedSignals(conv.operand(), signals);
             return;
         }
-        case slang::ast::ExpressionKind::Call:
-            for (const auto* arg : callReads(expr.as<slang::ast::CallExpression>()))
+        case slang::ast::ExpressionKind::Call: {
+            const auto& call = expr.as<slang::ast::CallExpression>();
+            for (const auto* arg : callReads(call))
                 if (arg)
                     collectReferencedSignals(*arg, signals);
+            for (const auto* read : subroutineReads(call))
+                collectReferencedSignals(*read, signals);
             return;
+        }
         default:
             return;
     }

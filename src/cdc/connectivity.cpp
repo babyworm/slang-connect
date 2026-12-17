@@ -704,11 +704,15 @@ void collectReads(const slang::ast::Expression& expr, std::vector<SignalBits>& r
     case EK::Conversion:
         collectReads(expr.as<slang::ast::ConversionExpression>().operand(), reads);
         return;
-    case EK::Call:
-        for (const auto* arg : callReads(expr.as<slang::ast::CallExpression>()))
+    case EK::Call: {
+        const auto& call = expr.as<slang::ast::CallExpression>();
+        for (const auto* arg : callReads(call))
             if (arg)
                 collectReads(*arg, reads);
+        for (const auto* read : subroutineReads(call))
+            collectReads(*read, reads);
         return;
+    }
     default:
         return;
     }
