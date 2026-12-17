@@ -169,6 +169,7 @@ struct BodySummary {
     std::vector<Read> reads;
     std::vector<const slang::ast::CallExpression*> calls;
     std::vector<const slang::ast::ValueSymbol*> written; // variables and formals the body writes
+    std::vector<const slang::ast::ValueSymbol*> tested;  // formals an if condition reads
 };
 
 class BodySummarizer : public slang::ast::ASTVisitor<BodySummarizer, true, true> {
@@ -195,6 +196,14 @@ public:
             expr.op == UO::Postdecrement)
             written(expr.operand());
         visitDefault(expr);
+    }
+    void handle(const slang::ast::ConditionalStatement& stmt) {
+        for (const auto& condition : stmt.conditions)
+            condition.expr->visit(slang::ast::makeVisitor([&](auto&, const slang::ast::NamedValueExpression& ref) {
+                if (ref.symbol.kind == slang::ast::SymbolKind::FormalArgument)
+                    summary.tested.push_back(&ref.symbol);
+            }));
+        visitDefault(stmt);
     }
     void handle(const slang::ast::VariableDeclStatement& decl) {
         if (const auto* init = decl.symbol.getInitializer())
@@ -316,11 +325,31 @@ private:
     std::unordered_set<std::string> seen_;
 };
 
+// One value a body can leave in a variable, and the conditions it depends
+// on. No value: the body writes it in a way the replay does not follow.
+struct BodyWrite {
+    const slang::ast::Expression* value;
+    std::vector<const slang::ast::Expression*> guards;
+    bool operator==(const BodyWrite&) const = default;
+};
+using BodyState = std::unordered_map<const slang::ast::ValueSymbol*, std::vector<BodyWrite>>;
+
+bool declaredIn(const slang::ast::Symbol& symbol, const slang::ast::SubroutineSymbol& sub) {
+    for (const auto* scope = symbol.getParentScope(); scope; scope = scope->asSymbol().getParentScope())
+        if (&scope->asSymbol() == &sub)
+            return true;
+    return false;
+}
+
 } // namespace
 
 struct SubroutineReadsCacheData {
     std::unordered_map<const slang::ast::SubroutineSymbol*, BodySummary> summaries;
     std::unordered_map<const slang::ast::CallExpression*, std::vector<BodyRead>> calls;
+    std::unordered_map<const slang::ast::SubroutineSymbol*, std::optional<BodyState>> results;
+    std::unordered_map<std::string, std::optional<BodyState>> replays; // by subroutine and fixed arguments
+    std::unordered_map<const slang::ast::CallExpression*, std::optional<std::vector<const slang::ast::Expression*>>>
+        task_reads;
 };
 
 namespace {
@@ -603,7 +632,8 @@ void collectReferencedSignals(const slang::ast::Expression& expr,
         }
         case slang::ast::ExpressionKind::Call: {
             const auto& call = expr.as<slang::ast::CallExpression>();
-            for (const auto* arg : callReads(call))
+            const auto task = taskOutputReads(call);
+            for (const auto* arg : task ? std::span<const slang::ast::Expression* const>(*task) : callReads(call))
                 if (arg)
                     collectReferencedSignals(*arg, signals);
             for (const auto& read : subroutineReads(call))
@@ -723,83 +753,427 @@ void splitAssignmentTargets(const slang::ast::AssignmentExpression& assign, cons
     splitConcatPair(assign.left(), assign.right(), emit);
 }
 
+namespace {
+
+// Replays a subroutine body to find the values it can leave in its own
+// variables (locals, arguments, return value). It follows declarations,
+// assignments to whole variables, if and case (a condition the call's
+// constant arguments fix takes one branch), and a final return. A local
+// holding a plain copy stands for what it copies. A variable written any
+// other way (in a loop, partly, as a call's output) holds an unknown value.
+class BodyReplay {
+public:
+    BodyReplay(const slang::ast::SubroutineSymbol& sub, Bindings bindings)
+        : sub_(sub), bindings_(std::move(bindings)) {}
+
+    // The call's constant input arguments an if condition reads and the
+    // body does not write.
+    static Bindings fixed(const slang::ast::SubroutineSymbol& sub, const slang::ast::CallExpression& call) {
+        BodySummary uncached;
+        const auto& summary = summaryOf(sub, uncached);
+        if (summary.tested.empty())
+            return {};
+        auto bindings = bindArguments(call, sub, {}, sub);
+        std::erase_if(bindings, [&](const auto& binding) {
+            return std::ranges::find(summary.written, binding.first) != summary.written.end() ||
+                   std::ranges::find(summary.tested, binding.first) == summary.tested.end();
+        });
+        return bindings;
+    }
+
+    // nullopt for a body it cannot follow: a return inside a branch or a
+    // loop, more than kMaxWrites values for one variable.
+    std::optional<BodyState> run() {
+        if (follow(sub_.getBody()) == Flow::Fail || failed_)
+            return std::nullopt;
+        return std::move(state_);
+    }
+
+private:
+    enum class Flow { Next, Returned, Fail };
+    static constexpr size_t kMaxWrites = 64;
+
+    void assign(const slang::ast::ValueSymbol& symbol, const slang::ast::Expression& value) {
+        const auto* ref = value.unwrapImplicitConversions().as_if<slang::ast::NamedValueExpression>();
+        const auto held = ref ? state_.find(&ref->symbol) : state_.end();
+        std::vector<BodyWrite> writes = held != state_.end() ? held->second : std::vector<BodyWrite>{{&value, {}}};
+        state_[&symbol] = std::move(writes);
+    }
+
+    // After branches that each started from `prior`, a variable any of them
+    // changed can hold any of their values, each also depending on `guards`.
+    void merge(const BodyState& prior, const std::vector<BodyState>& branches,
+               const std::vector<const slang::ast::Expression*>& guards) {
+        state_ = prior;
+        std::unordered_set<const slang::ast::ValueSymbol*> symbols;
+        for (const auto& branch : branches)
+            for (const auto& [symbol, writes] : branch)
+                symbols.insert(symbol);
+        for (const auto* symbol : symbols) {
+            const auto before = prior.find(symbol);
+            const bool changed = std::ranges::any_of(branches, [&](const BodyState& branch) {
+                const auto after = branch.find(symbol);
+                return (after == branch.end()) != (before == prior.end()) ||
+                       (after != branch.end() && after->second != before->second);
+            });
+            if (!changed)
+                continue;
+            std::vector<BodyWrite> merged;
+            const auto* formal = symbol->as_if<slang::ast::FormalArgumentSymbol>();
+            for (const auto& branch : branches) {
+                const auto after = branch.find(symbol);
+                // A branch that leaves an argument alone keeps the call's value: not followed.
+                if (after == branch.end() && formal && formal->direction != slang::ast::ArgumentDirection::Out)
+                    merged.push_back({nullptr, guards});
+                if (after == branch.end())
+                    continue;
+                for (auto write : after->second) {
+                    write.guards.insert(write.guards.end(), guards.begin(), guards.end());
+                    if (std::find(merged.begin(), merged.end(), write) == merged.end())
+                        merged.push_back(std::move(write));
+                }
+            }
+            failed_ |= merged.size() > kMaxWrites;
+            state_[symbol] = std::move(merged);
+        }
+    }
+
+    // The body's own variables `stmt` writes hold unknown values after it.
+    Flow unknown(const slang::ast::Statement& stmt) {
+        bool returns = false;
+        stmt.visit(slang::ast::makeVisitor([&](auto&, const slang::ast::ReturnStatement&) { returns = true; }));
+        if (returns)
+            return Flow::Fail;
+        BodySummarizer writes;
+        stmt.visit(writes);
+        for (const auto* symbol : writes.summary.written)
+            if (declaredIn(*symbol, sub_))
+                state_[symbol] = {{nullptr, {}}};
+        return Flow::Next;
+    }
+
+    Flow branches(const std::vector<const slang::ast::Statement*>& arms,
+                  const std::vector<const slang::ast::Expression*>& guards) {
+        const auto prior = state_;
+        std::vector<BodyState> results;
+        for (const auto* arm : arms) {
+            state_ = prior;
+            if (arm && follow(*arm) != Flow::Next)
+                return Flow::Fail;
+            results.push_back(std::move(state_));
+        }
+        merge(prior, results, guards);
+        return Flow::Next;
+    }
+
+    Flow follow(const slang::ast::Statement& stmt) {
+        using namespace slang::ast;
+        switch (stmt.kind) {
+        case StatementKind::Empty:
+            return Flow::Next;
+        case StatementKind::Block:
+            return follow(stmt.as<BlockStatement>().body);
+        case StatementKind::List:
+            for (const auto* item : stmt.as<StatementList>().list)
+                if (const auto flow = item ? follow(*item) : Flow::Next; flow != Flow::Next)
+                    return flow;
+            return Flow::Next;
+        case StatementKind::VariableDeclaration: {
+            const auto& symbol = stmt.as<VariableDeclStatement>().symbol;
+            if (const auto* init = symbol.getInitializer())
+                assign(symbol, *init);
+            return Flow::Next;
+        }
+        case StatementKind::Return: {
+            const auto& ret = stmt.as<ReturnStatement>();
+            if (ret.expr && sub_.returnValVar)
+                assign(*sub_.returnValVar, *ret.expr);
+            return Flow::Returned;
+        }
+        case StatementKind::ExpressionStatement: {
+            const auto& expr = stmt.as<ExpressionStatement>().expr;
+            if (const auto* write = expr.as_if<AssignmentExpression>()) {
+                std::vector<const Expression*> indices;
+                const auto* to = BodySummarizer::chainBase(write->left(), indices).as_if<NamedValueExpression>();
+                // A write to a module signal leaves the body's own variables alone.
+                if (write->left().kind != ExpressionKind::Concatenation && (!to || !declaredIn(to->symbol, sub_)))
+                    return Flow::Next;
+                if (write->isCompound() || write->timingControl || !to || &write->left() != to)
+                    return unknown(stmt);
+                assign(to->symbol, write->right());
+                return Flow::Next;
+            }
+            if (const auto* call = expr.as_if<CallExpression>()) {
+                const auto* callee = call->isSystemCall() ? nullptr : std::get<0>(call->subroutine);
+                if (callee)
+                    for (const auto* formal : callee->getArguments())
+                        if (formal->direction != ArgumentDirection::In)
+                            return unknown(stmt);
+                return Flow::Next;
+            }
+            return unknown(stmt);
+        }
+        case StatementKind::Conditional: {
+            const auto& cond = stmt.as<ConditionalStatement>();
+            if (cond.conditions.size() != 1 || cond.conditions.front().pattern)
+                return unknown(stmt);
+            const auto& condition = *cond.conditions.front().expr;
+            if (const auto value = constantValue(condition, bindings_, sub_);
+                value && (value->isTrue() || value->isFalse())) {
+                if (value->isTrue())
+                    return follow(cond.ifTrue);
+                return cond.ifFalse ? follow(*cond.ifFalse) : Flow::Next;
+            }
+            return branches({&cond.ifTrue, cond.ifFalse}, {&condition});
+        }
+        case StatementKind::Case: {
+            const auto& cs = stmt.as<CaseStatement>();
+            std::vector<const Expression*> guards{&cs.expr};
+            std::vector<const Statement*> arms;
+            for (const auto& item : cs.items) {
+                for (const auto* value : item.expressions)
+                    if (value && !value->getConstant())
+                        guards.push_back(value);
+                arms.push_back(item.stmt);
+            }
+            // With no default, no item may match and the old values stay.
+            arms.push_back(cs.defaultCase);
+            return branches(arms, guards);
+        }
+        default:
+            return unknown(stmt);
+        }
+    }
+
+    const slang::ast::SubroutineSymbol& sub_;
+    Bindings bindings_;
+    BodyState state_;
+    bool failed_ = false;
+};
+
+// The replay of `sub` for `call` (or on its own), kept per call (per
+// subroutine) while a SubroutineReadsCache is alive.
+const std::optional<BodyState>& replayed(const slang::ast::SubroutineSymbol& sub,
+                                         const slang::ast::CallExpression* call, std::optional<BodyState>& uncached) {
+    auto bindings = call ? BodyReplay::fixed(sub, *call) : Bindings{};
+    if (!g_subroutine_cache) {
+        uncached = BodyReplay(sub, std::move(bindings)).run();
+        return uncached;
+    }
+    // Calls fixing the same conditions replay alike; with none fixed, as the
+    // subroutine on its own.
+    auto fill = [&](auto& map, auto key) -> const std::optional<BodyState>& {
+        auto [it, fresh] = map.try_emplace(std::move(key));
+        if (fresh)
+            it->second = BodyReplay(sub, std::move(bindings)).run();
+        return it->second;
+    };
+    if (bindings.empty())
+        return fill(g_subroutine_cache->results, &sub);
+    std::string key = std::to_string(reinterpret_cast<uintptr_t>(&sub));
+    for (const auto& [formal, value] : bindings)
+        key += '|' + std::to_string(reinterpret_cast<uintptr_t>(formal)) + '=' + value.toString();
+    return fill(g_subroutine_cache->replays, std::move(key));
+}
+
+// The values a call's body leaves in its outputs, in the caller's terms.
+class CallOutputs {
+public:
+    explicit CallOutputs(const slang::ast::CallExpression& call)
+        : call_(call), sub_(call.isSystemCall() ? nullptr : std::get<0>(call.subroutine)) {
+        if (!sub_)
+            return;
+        state_ = &replayed(*sub_, &call, uncached_);
+        written_ = &summaryOf(*sub_, summary_).written;
+    }
+
+    struct Value {
+        const slang::ast::Expression* value;
+        std::vector<const slang::ast::Expression*> guards;
+    };
+
+    // Each value the body can leave in argument `i`, with the conditions it
+    // depends on; nullopt when the output takes the whole call.
+    std::optional<std::vector<Value>> values(size_t i) const {
+        const auto* writes = writesOf(i);
+        if (!writes)
+            return std::nullopt;
+        std::vector<Value> values;
+        for (const auto& write : *writes) {
+            const auto* value = write.value ? caller(*write.value, formal(i)) : nullptr;
+            if (!value)
+                return std::nullopt;
+            std::vector<const slang::ast::Expression*> guards;
+            for (const auto* guard : write.guards) {
+                const auto* mapped = caller(*guard, nullptr);
+                if (!mapped)
+                    return std::nullopt;
+                if (!mapped->getConstant())
+                    guards.push_back(mapped);
+            }
+            // Branches copying the same argument give one value.
+            if (std::ranges::none_of(values,
+                                     [&](const Value& seen) { return seen.value == value && seen.guards == guards; }))
+                values.push_back({value, std::move(guards)});
+        }
+        return values;
+    }
+
+    // The input arguments an output taking the whole call can read: those
+    // its values and conditions name; nullopt for all of them.
+    std::optional<std::vector<const slang::ast::FormalArgumentSymbol*>> inputs(size_t i) const {
+        const auto* writes = writesOf(i);
+        if (!writes)
+            return std::nullopt;
+        std::vector<const slang::ast::FormalArgumentSymbol*> inputs;
+        bool other = false;
+        auto visit = [&](const slang::ast::Expression& expr) {
+            expr.visit(slang::ast::makeVisitor([&](auto&, const slang::ast::NamedValueExpression& ref) {
+                const auto* input = this->input(ref.symbol);
+                if (input && std::find(inputs.begin(), inputs.end(), input) == inputs.end())
+                    inputs.push_back(input);
+                other |= !input && own(ref.symbol);
+            }));
+        };
+        for (const auto& write : *writes) {
+            if (!write.value)
+                return std::nullopt;
+            visit(*write.value);
+            for (const auto* guard : write.guards)
+                visit(*guard);
+        }
+        if (other)
+            return std::nullopt;
+        return inputs;
+    }
+
+    const slang::ast::FormalArgumentSymbol* formal(size_t i) const {
+        const auto formals = sub_ ? sub_->getArguments() : slang::ast::SubroutineSymbol::ArgList{};
+        return i < formals.size() ? formals[i] : nullptr;
+    }
+
+private:
+    const std::vector<BodyWrite>* writesOf(size_t i) const {
+        if (!state_ || !*state_ || !formal(i))
+            return nullptr;
+        const auto it = (*state_)->find(formal(i));
+        return it == (*state_)->end() || it->second.empty() ? nullptr : &it->second;
+    }
+
+    // An input argument that holds the call's value throughout the body.
+    const slang::ast::FormalArgumentSymbol* input(const slang::ast::Symbol& symbol) const {
+        const auto* formal = symbol.as_if<slang::ast::FormalArgumentSymbol>();
+        const auto formals = sub_->getArguments();
+        if (!formal || formal->direction != slang::ast::ArgumentDirection::In || (*state_)->contains(formal) ||
+            std::find(formals.begin(), formals.end(), formal) == formals.end())
+            return nullptr;
+        return formal;
+    }
+
+    // The body's own variables, and module variables the body writes: their
+    // value at a read is not the caller's.
+    bool own(const slang::ast::Symbol& symbol) const {
+        return declaredIn(symbol, *sub_) || std::find(written_->begin(), written_->end(), &symbol) != written_->end();
+    }
+
+    // A body value in the caller's terms: a constant, the actual of an input
+    // argument, or a value that reads only module signals the body does not
+    // write. nullptr otherwise.
+    const slang::ast::Expression* caller(const slang::ast::Expression& expr,
+                                         const slang::ast::FormalArgumentSymbol* output) const {
+        if (expr.getConstant())
+            return &expr;
+        if (const auto* ref = expr.unwrapImplicitConversions().as_if<slang::ast::NamedValueExpression>();
+            ref && ref->symbol.as_if<slang::ast::FormalArgumentSymbol>()) {
+            const auto* input = this->input(ref->symbol);
+            const auto formals = sub_->getArguments();
+            const auto j = size_t(std::find(formals.begin(), formals.end(), input) - formals.begin());
+            const bool fits = !output || (input && input->getType().getBitWidth() <= output->getType().getBitWidth());
+            return input && fits && j < call_.arguments().size() ? call_.arguments()[j] : nullptr;
+        }
+        bool reads = false;
+        expr.visit(slang::ast::makeVisitor(
+            [&](auto&, const slang::ast::NamedValueExpression& ref) { reads |= own(ref.symbol); }));
+        return reads ? nullptr : &expr;
+    }
+
+    const slang::ast::CallExpression& call_;
+    const slang::ast::SubroutineSymbol* sub_;
+    std::optional<BodyState> uncached_;
+    const std::optional<BodyState>* state_ = nullptr;
+    BodySummary summary_;
+    const std::vector<const slang::ast::ValueSymbol*>* written_ = nullptr;
+};
+
+} // namespace
+
 const slang::ast::Expression* subroutineResult(const slang::ast::SubroutineSymbol& sub,
                                                const slang::ast::ValueSymbol& target) {
-    using namespace slang::ast;
-    std::vector<std::pair<const ValueSymbol*, const Expression*>> held;
-    auto heldValue = [&](const ValueSymbol& symbol) -> const Expression* {
-        for (auto it = held.rbegin(); it != held.rend(); ++it)
-            if (it->first == &symbol)
-                return it->second;
+    std::optional<BodyState> uncached;
+    const auto& state = replayed(sub, nullptr, uncached);
+    const auto writes = state ? state->find(&target) : BodyState::const_iterator{};
+    if (!state || writes == state->end() || writes->second.size() != 1 || !writes->second.front().guards.empty())
         return nullptr;
-    };
-    // A local holding a plain value stands for that value.
-    auto assign = [&](const ValueSymbol& symbol, const Expression& value) {
-        const auto* ref = value.unwrapImplicitConversions().as_if<NamedValueExpression>();
-        const auto* inner = ref ? heldValue(ref->symbol) : nullptr;
-        held.emplace_back(&symbol, inner ? inner : &value);
-    };
-    auto declaredIn = [&](const Symbol& symbol) {
-        for (const auto* scope = symbol.getParentScope(); scope; scope = scope->asSymbol().getParentScope())
-            if (&scope->asSymbol() == &sub)
-                return true;
-        return false;
-    };
-    const auto* body = &sub.getBody();
-    while (body->kind == StatementKind::Block)
-        body = &body->as<BlockStatement>().body;
-    const auto items = body->kind == StatementKind::List ? body->as<StatementList>().list
-                                                         : std::span<const Statement* const>(&body, 1);
-    for (const auto* item : items) {
-        if (const auto* decl = item->as_if<VariableDeclStatement>()) {
-            if (const auto* init = decl->symbol.getInitializer())
-                assign(decl->symbol, *init);
+    return writes->second.front().value; // nullptr when unknown
+}
+
+std::optional<std::vector<const slang::ast::Expression*>> taskOutputReads(const slang::ast::CallExpression& call) {
+    using namespace slang::ast;
+    const auto* sub = call.isSystemCall() ? nullptr : std::get<0>(call.subroutine);
+    if (!sub || !sub->getReturnType().isVoid())
+        return std::nullopt;
+    if (g_subroutine_cache)
+        if (const auto it = g_subroutine_cache->task_reads.find(&call); it != g_subroutine_cache->task_reads.end())
+            return it->second;
+    const CallOutputs outputs(call);
+    const auto actuals = call.arguments();
+    std::optional<std::vector<const Expression*>> reads;
+    for (size_t i = 0; i < actuals.size(); ++i) {
+        const auto* output = actuals[i] ? actuals[i]->as_if<AssignmentExpression>() : nullptr;
+        if (!output || !output->isLValueArg() || outputs.values(i))
             continue;
-        }
-        if (const auto* ret = item->as_if<ReturnStatement>()) {
-            if (ret->expr && sub.returnValVar)
-                assign(*sub.returnValVar, *ret->expr);
+        const auto inputs = outputs.inputs(i);
+        if (!inputs) {
+            reads.reset();
             break;
         }
-        const auto* stmt = item->as_if<ExpressionStatement>();
-        const auto* write = stmt ? stmt->expr.as_if<AssignmentExpression>() : nullptr;
-        const auto* to = write && !write->isCompound() && !write->timingControl
-                             ? write->left().as_if<NamedValueExpression>()
-                             : nullptr;
-        if (!to || !declaredIn(to->symbol))
-            return nullptr;
-        assign(to->symbol, write->right());
+        if (!reads)
+            reads.emplace();
+        const auto formals = sub->getArguments();
+        for (const auto* input : *inputs) {
+            const auto j = size_t(std::find(formals.begin(), formals.end(), input) - formals.begin());
+            if (j < actuals.size() && std::find(reads->begin(), reads->end(), actuals[j]) == reads->end())
+                reads->push_back(actuals[j]);
+        }
     }
-    return heldValue(target);
+    if (g_subroutine_cache)
+        g_subroutine_cache->task_reads.emplace(&call, reads);
+    return reads;
 }
 
 void splitCallOutputs(
     const slang::ast::CallExpression& call,
     const std::function<void(const slang::ast::AssignmentExpression& output, std::string, std::vector<std::string>,
-                             const slang::ast::Expression& target, const slang::ast::Expression& value)>& emit) {
+                             const slang::ast::Expression& target, const slang::ast::Expression& value,
+                             std::span<const slang::ast::Expression* const> guards)>& emit) {
     using namespace slang::ast;
-    const auto* sub = call.isSystemCall() ? nullptr : std::get<0>(call.subroutine);
-    const auto formals = sub ? sub->getArguments() : SubroutineSymbol::ArgList{};
+    const CallOutputs outputs(call);
     const auto actuals = call.arguments();
     for (size_t i = 0; i < actuals.size(); ++i) {
         const auto* output = actuals[i] ? actuals[i]->as_if<AssignmentExpression>() : nullptr;
         if (!output || !output->isLValueArg())
             continue;
-        // An output the body sets to a constant or copies from an input
-        // argument takes that alone, not everything the call reads.
-        const Expression* value = &call;
-        const auto* result = i < formals.size() ? subroutineResult(*sub, *formals[i]) : nullptr;
-        if (result && result->getConstant())
-            value = result;
-        else if (const auto* ref = result ? result->unwrapImplicitConversions().as_if<NamedValueExpression>() : nullptr)
-            for (size_t j = 0; j < formals.size() && j < actuals.size(); ++j)
-                if (&ref->symbol == formals[j] && formals[j]->direction == ArgumentDirection::In && actuals[j] &&
-                    formals[j]->getType().getBitWidth() == formals[i]->getType().getBitWidth())
-                    value = actuals[j];
-        splitConcatPair(
-            output->left(), *value,
-            [&](std::string lhs_name, std::vector<std::string> rhs_signals, const Expression& target,
-                const Expression*) { emit(*output, std::move(lhs_name), std::move(rhs_signals), target, *value); });
+        // Each value the body can leave in this output, with what decides
+        // it; the whole call when the body's values cannot be followed.
+        auto values = outputs.values(i);
+        if (!values)
+            values.emplace(1, CallOutputs::Value{&call, {}});
+        for (const auto& [value, guards] : *values)
+            splitConcatPair(output->left(), *value,
+                            [&](std::string lhs_name, std::vector<std::string> rhs_signals, const Expression& target,
+                                const Expression*) {
+                                emit(*output, std::move(lhs_name), std::move(rhs_signals), target, *value, guards);
+                            });
     }
 }
 
@@ -953,13 +1327,15 @@ void collectAssignments(const slang::ast::Statement& stmt,
                 splitCallOutputs(expr.as<slang::ast::CallExpression>(),
                                  [&](const slang::ast::AssignmentExpression& output, std::string lhs_name,
                                      std::vector<std::string> rhs_signals, const slang::ast::Expression& target,
-                                     const slang::ast::Expression& value) {
+                                     const slang::ast::Expression& value,
+                                     std::span<const slang::ast::Expression* const> guards) {
                                      AssignInfo info;
                                      info.lhs_name = std::move(lhs_name);
                                      info.rhs_signals = std::move(rhs_signals);
                                      info.target = &target;
                                      info.assignment = &output;
                                      info.value = &value;
+                                     info.guards.assign(guards.begin(), guards.end());
                                      assignments.push_back(std::move(info));
                                  });
             }

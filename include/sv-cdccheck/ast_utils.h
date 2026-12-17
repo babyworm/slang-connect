@@ -149,25 +149,38 @@ void splitAssignmentTargets(
                              const slang::ast::Expression* rhs)>& emit);
 
 /// The value a subroutine body leaves in @p target (its return value
-/// variable or an output argument) when all the body does, outside any
-/// branch or loop, is assign its locals, return value and outputs and
-/// return: the value last assigned, a local holding a plain copy of another
-/// value standing for that value. nullptr when the body does anything else
-/// or never assigns @p target.
+/// variable or an output argument) when that is one value whatever path
+/// the body takes, a local holding a plain copy of another value standing
+/// for that value. The body may declare and assign its locals, arguments
+/// and return value, branch on if and case, and return at its end. A
+/// variable written any other way (in a loop, partly, as a nested call's
+/// output) has no known value; a return inside a branch or a loop leaves
+/// every variable unknown. nullptr for an unknown target, one never
+/// assigned, or one assigned under a condition.
 const slang::ast::Expression* subroutineResult(const slang::ast::SubroutineSymbol& sub,
                                                const slang::ast::ValueSymbol& target);
 
+/// For a task or void function call, the arguments that reach the outputs
+/// splitCallOutputs writes with the whole call (the call is read only as
+/// such an output's value); nullopt for any other call, or when those
+/// outputs can read every argument (callReads applies).
+std::optional<std::vector<const slang::ast::Expression*>> taskOutputReads(const slang::ast::CallExpression& call);
+
 /// splitAssignmentTargets for the output arguments of a task or function
-/// called as a statement. Each target is written with what the call reads
-/// (its input arguments and its body's reads, subroutineReads), passed as
-/// `value`, unless the body sets that output to a constant or copies an
-/// input argument of the same width to it (subroutineResult): then `value`
-/// is that constant or that argument's actual.
+/// called as a statement. Each output is written once per value its body
+/// can leave in it (an if or case gives several, each with the conditions
+/// it depends on as `guards`), in the caller's terms: a constant, the
+/// actual of an input argument, or a read of module signals the body does
+/// not write. An unknown value (see subroutineResult), or one computed from
+/// the body's arguments or locals, writes the output with the whole call:
+/// its body reads (subroutineReads) and the arguments taskOutputReads
+/// gives.
 void splitCallOutputs(
     const slang::ast::CallExpression& call,
     const std::function<void(const slang::ast::AssignmentExpression& output, std::string lhs_name,
                              std::vector<std::string> rhs_signals, const slang::ast::Expression& target,
-                             const slang::ast::Expression& value)>& emit);
+                             const slang::ast::Expression& value,
+                             std::span<const slang::ast::Expression* const> guards)>& emit);
 
 /// True when @p expr copies one signal unchanged: a variable, net or struct
 /// member reference, or one constant-index bit of it, through

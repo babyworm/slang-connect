@@ -395,7 +395,8 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<F
                 splitCallOutputs(expr.as<slang::ast::CallExpression>(),
                                  [&](const slang::ast::AssignmentExpression&, std::string lhs_name,
                                      std::vector<std::string> rhs_signals, const slang::ast::Expression& target,
-                                     const slang::ast::Expression&) {
+                                     const slang::ast::Expression&,
+                                     std::span<const slang::ast::Expression* const> guards) {
                                      FFAssignInfo info;
                                      info.target = &target;
                                      info.lhs_name = std::move(lhs_name);
@@ -403,6 +404,11 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<F
                                      info.guard_signals = controls.guards;
                                      info.condition_reads = controls.reads;
                                      info.gates = controls.gates;
+                                     // The task body's own conditions on this output.
+                                     for (const auto* guard : guards) {
+                                         collectReferencedSignals(*guard, info.guard_signals);
+                                         collectReadPaths(*guard, info.condition_reads);
+                                     }
                                      assign_infos.push_back(std::move(info));
                                  });
             }

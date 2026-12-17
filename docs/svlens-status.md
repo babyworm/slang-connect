@@ -372,15 +372,19 @@ Dependency bootstrap:
   the call's constant arguments select (`rd(i)` with a genvar `i` and
   `return q[k];` reads `q[i]`), and the whole signal otherwise (a
   run-time argument, an argument the body changes, a recursive call). A task
-  called as a statement writes each output argument with what it reads,
-  or, when its body only sets that output to a constant or to an input
-  argument of the same width, with that alone. Paths through logic are
-  marked combinational; a user function call the capturing flop assigns is
-  logic unless its body only returns a signal, a select of one or an
-  argument that is no logic, possibly through locals assigned in turn
-  before. A function body's read is looked up where the function
-  is declared, not in a calling generate block that declares a signal of
-  the same name. Limits: logic inside the capturing `always_ff` is not
+  called as a statement writes each output argument with each value its
+  body can leave there (through if and case, the conditions on the way read
+  too): a constant, an input argument's actual, a module signal read where
+  the task is declared. An output written in a loop, partly, by a nested
+  call, or with an expression of the task's arguments or locals is logic
+  reading the task body's module signals and the arguments that reach it
+  (all of them when a local or a loop is in the way). Paths through logic
+  are marked combinational; a user function call the capturing flop
+  assigns is logic unless its body only returns a signal, a select of one
+  or an argument that is no logic, possibly through locals assigned in turn
+  before. A function body's read is looked up where the function is
+  declared, not in a calling generate block that declares a signal of the
+  same name. Limits: logic inside the capturing `always_ff` is not
   marked combinational. The walk runs only when the name maps find no flop,
   and one query records at most 100000 new (instance, signal, bits) keys.
 - Combinational logic in front of a crossing with no synchronizer (an
