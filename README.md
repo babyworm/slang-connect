@@ -419,7 +419,8 @@ svlens metrics -f rtl/filelist.f --top soc_top --max-for-unroll 512
   written with `--topk`, or one written for another `--top` or with a
   different `--roots`, `--max-depth`, `--max-for-unroll`, `--lane-min-width`
   or bit-lane normalization is an error (exit 255). A baseline written by
-  another svlens version is compared with a warning. stdout always prints a `Baseline comparison:` line
+  another svlens version is compared with a warning, which the reports keep
+  (`baseline_diff.warnings`). stdout always prints a `Baseline comparison:` line
   with the baseline path and the matched/new/removed counts.
 - Exit codes: 0 ok, 2 regression with `--fail-on-regression`, 255 on any
   error. `-q` prints only the summary lines; the reports are still written.
