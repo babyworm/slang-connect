@@ -322,6 +322,10 @@ bool writeJsonReport(const fs::path& file, const ReportContext& ctx, std::string
     if (diff.has_baseline) {
         ofs << ",\n  \"baseline_diff\": {\n";
         ofs << "    \"baseline\": " << jsonStr(diff.baseline_path) << ",\n";
+        ofs << "    \"warnings\": [";
+        for (size_t i = 0; i < diff.warnings.size(); ++i)
+            ofs << (i ? ", " : "") << jsonStr(diff.warnings[i]);
+        ofs << "],\n";
         ofs << "    \"total_raw_delta\": " << diff.total_raw_delta << ",\n";
         ofs << "    \"total_norm_delta\": " << diff.total_norm_delta << ",\n";
         ofs << "    \"regressions\": " << diff.regressions << ",\n";
@@ -477,6 +481,12 @@ bool writeMarkdownReport(const fs::path& file, const ReportContext& ctx, std::st
         if (opts.failOnRegression)
             ofs << " (--fail-on-regression: exit 2 when Regressions > 0)";
         ofs << "\n\n";
+        if (!diff.warnings.empty()) {
+            ofs << "Baseline warnings:\n\n";
+            for (auto& warning : diff.warnings)
+                ofs << "- The baseline " << warning << "\n";
+            ofs << "\n";
+        }
         ofs << "| Metric | Value |\n|---|---|\n";
         ofs << "| Matched roots | " << diff.matched_roots << " |\n";
         ofs << "| New roots | " << diff.new_roots << " |\n";
@@ -753,6 +763,7 @@ int runMetricsAnalysis(slang::ast::Compilation& compilation, const MetricsCliOpt
             currentRoots.push_back({r.root_id, r.root_kind, r.cone.raw_node_count, r.cone.logic_depth_est,
                                     r.norm.normalized_count, r.cone.approximate});
         diff = computeBaselineDiff(*baseline, currentRoots);
+        diff.warnings = baselineWarnings(*baseline, measuredRunOptions(opts));
     }
 
     // Step 7: Write reports. A failed write is a tool error: no "Report:"

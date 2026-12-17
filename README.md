@@ -347,6 +347,9 @@ Key options (the full list is in `svlens help cdc`; the rules behind them in
 - `--glitch-free-mux-cell <module>` clears `Ac_cdc05` for that clock-mux
   module. `Ac_cdc05` flags run-time `sel ? a : b` clock muxes, including inside
   child modules; selects fixed at elaboration (parameters) are not flagged.
+  `Ac_cdc05` also marks a CAUTION crossing whose capture flop feeds flops
+  other than its second stage; `--no-check-clock-mux` turns off only the
+  clock-mux check, not that CAUTION.
 - `--sdc`, `--sgdc`, `--clock-yaml`, `--waiver` and `--cdc-config` must exist, be files
   and parse, else the run stops with exit 255. An empty `--sgdc`, `--waiver` or
   `--clock-yaml` is an error (write `waivers: []` to waive nothing); an empty
@@ -416,7 +419,8 @@ svlens metrics -f rtl/filelist.f --top soc_top --max-for-unroll 512
   written with `--topk`, or one written for another `--top` or with a
   different `--roots`, `--max-depth`, `--max-for-unroll`, `--lane-min-width`
   or bit-lane normalization is an error (exit 255). A baseline written by
-  another svlens version is compared with a warning. stdout always prints a `Baseline comparison:` line
+  another svlens version is compared with a warning, which the reports keep
+  (`baseline_diff.warnings`). stdout always prints a `Baseline comparison:` line
   with the baseline path and the matched/new/removed counts.
 - Exit codes: 0 ok, 2 regression with `--fail-on-regression`, 255 on any
   error. `-q` prints only the summary lines; the reports are still written.
@@ -707,7 +711,7 @@ PR-summary converter as `<prefix>/share/svlens/report_convert.py`.
 
 - cdc analyzes only the design hierarchy under `--top`. Other modules in the sources are elaborated, but their flops, clocks and crossings are not reported.
 - A port is taken as a clock by name when its name has `clk`, `clock` or `ck` as a word of its own, set off by `_` (`clk_a`, `a_clk`, `sys_clock`; not `aclk` or `clka`). Any other signal on a flop's event control is still a clock, and crossings from or to it get a "non-standard clock naming convention" note in their recommendation. The name does not change the relationship svlens assumes: two clocks with different sources default to `asynchronous`. Explicit constraints and structurally recognized clock gating can change the classification. A clock YAML `domain_groups` entry matches clocks by source name (the report's `Source` column), including a clock found only on a flop's event control (`aclk`); when two sources share a name, it takes the first.
-- A flop is reported by the path of the scope whose always block writes it, then its variable name. Generate scopes are named as in SystemVerilog hierarchical names: `g_a`, a loop entry `g_ch[0]`, and `genblk<n>` for an unlabeled block, so same-named flops in two loops stay apart. A module-level variable written in a generate block is one flop per writing scope (`q[i]` in loop `g_ch` is `top.g_ch[0].q`, `top.g_ch[1].q`); a read of it from a scope that writes no part of it is fed by the flops that write the bits it reads. A read from a scope that also writes the variable, or of a variable the module body also writes, finds only that scope's or the body's own flop, so crossings from the other writers are missed. Waivers written with `genblk<slot>` for a loop entry (before v0.4.0) no longer match.
+- A flop is reported by the path of the scope whose always block writes it, then its variable name. Generate scopes are named as in SystemVerilog hierarchical names: `g_a`, a loop entry `g_ch[0]`, and `genblk<n>` for an unlabeled block, so same-named flops in two loops stay apart. A module-level variable written in a generate block is one flop per writing scope (`q[i]` in loop `g_ch` is `top.g_ch[0].q`, `top.g_ch[1].q`); a read of it is fed by the flops that write the bits it reads, also in the module body or a generate scope that writes other bits of it, in a scope nested inside one, and through a module-level assign; only the bits the reading scope writes come from its own flop. A child instance in a generate scope that writes part of the variable, with the variable or a slice of it on an input port, is still fed by that scope's flop alone, so crossings from the other writers are missed. Waivers written with `genblk<slot>` for a loop entry (before v0.4.0) no longer match.
 - A low-latched gate holds its enable while the clock is high (`always_latch if (!clk) held = en;`, then `assign gclk = clk & held;`). For matching edges traced through direct aliases, ports and these gates to one clock, CDC keeps the domains distinct and reports `gated` / low-severity `INFO`. Use `--ignore-gated` to omit these rows. A shared root label or cell name alone is insufficient. A divider starts a separate branch. Clock skew, enable timing and data stability still need review.
 - CDC follows fixed bit and packed-field clock selects, clock aliases, and flops in instance arrays. It tracks `if` and `case` controls as well as runtime indices, including through combinational blocks. A control-only dependency can expose a crossing or extra fanout. Copying the selected data into another flop does not synchronize the selector.
 - A `handshake` requires single-bit request and acknowledgement chains in opposite directions. The acknowledgement must depend on the synchronized request, except for the paired endpoints of the same `prim_sync_reqack` instance. This structural check does not prove the protocol.

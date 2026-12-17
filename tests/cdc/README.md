@@ -274,6 +274,7 @@ Ac_cdc02 CAUTION.
 | `72_neg_generate_loop_same_names` | Two generate loops each declare a flop `r`, g_a's on clk_a and g_b's on clk_b, each read in its own domain: no crossing (used to be 1 false VIOL: both entries were `genblk0.r`, one flop). |
 | `73_generate_loop_same_names_xdom` | Loop g_src's clk_a flop `r` feeds loop g_dst's clk_b flop `r`: 1 VIOL `g_src[0].r -> g_dst[0].r` (used to be 0 crossings: both were `genblk0.r`). |
 | `74_generate_written_var_xdom` | Module-scope `q[i]` written in loop g_ch and `p` written in if-generate g_if on clk_a, read in the module on clk_b: 3 VIOL, one per written flop (used to be 0 crossings). |
+| `75_generate_self_written_var_xdom` | If-generate g_rw writes `q[2]` on clk_b and reads `q[0]` (written in loop g_w on clk_a) and its own `q[2]`: 1 VIOL `g_w[0].q -> g_rw.z` (used to be 0 crossings: the read found g_rw's own flop). |
 
 ## Adding a new fixture
 

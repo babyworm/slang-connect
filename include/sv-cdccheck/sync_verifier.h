@@ -170,6 +170,8 @@ private:
     /// when no flop or several flops have it.
     std::unordered_map<std::string, const FFNode*> ff_by_declared_path_;
     std::unordered_map<const FFNode*, std::vector<const FFEdge*>> edges_from_;
+    /// The first edge from a flop to each destination path (findEdge).
+    std::unordered_map<const FFNode*, std::unordered_map<std::string, const FFEdge*>> edge_to_;
     std::unordered_map<std::string, std::vector<std::pair<std::string, bool>>> reset_predecessors_;
 };
 
