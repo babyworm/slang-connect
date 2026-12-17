@@ -7,10 +7,18 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-# slang 10.0 or newer (scripts/setup-deps.sh installs v10.0). Checked here,
-# not with find_package(slang 10.0): slang's config version file is
-# SameMajorVersion, so that would also reject 11.x.
-find_package(slang QUIET)
+# slang 10.0 or newer (scripts/setup-deps.sh installs v10.0). slang's config
+# version file is SameMajorVersion, so find_package(slang 10.0) accepts only
+# 10.x. Look for a 10.x on the whole search path first, so an older slang
+# earlier on the path does not hide it; otherwise take the first slang found
+# and check its version here, which lets 11.x and later through. A slang_DIR
+# set by the user is used as given.
+if(NOT slang_DIR)
+    find_package(slang 10.0 QUIET)
+endif()
+if(NOT slang_FOUND)
+    find_package(slang QUIET)
+endif()
 if(slang_FOUND AND slang_VERSION VERSION_LESS 10.0)
     set(slang_FOUND FALSE)
     set(_svlens_slang_found " (found slang ${slang_VERSION} at ${slang_CONFIG})")
