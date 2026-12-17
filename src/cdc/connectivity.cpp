@@ -1442,7 +1442,7 @@ void coalesce(Feed& feed) {
         return Key{o.ff,        o.port,    o.source.lo,  o.source.hi, o.output.lo,
                    o.output.hi, o.control, o.positional, o.inactive};
     };
-    std::sort(paths.begin(), paths.end(), [&](const auto& l, const auto& r) {
+    std::stable_sort(paths.begin(), paths.end(), [&](const auto& l, const auto& r) {
         // Most comparisons in large muxes involve different source flops.
         if (l.ff != r.ff)
             return std::less{}(l.ff, r.ff);

@@ -1255,3 +1255,44 @@ TEST_CASE("CDC ReportGenerator: conflicting reset inversion parity omits driver 
     CHECK(json.find("\"driver_ff\"") == std::string::npos);
     CHECK(json.find("\"driver_inverted\"") == std::string::npos);
 }
+
+TEST_CASE("CDC ReportGenerator: SVA lookup rejects ambiguous stages on every generation", "[cdc][report][sva]") {
+    auto result = makeCdcResult();
+    auto* dest = result.crossings[1].dest_domain;
+    auto stage = [&](const std::string& name) {
+        addSvaSamplingFF(result, name, dest);
+        auto* ff = result.ff_nodes.back().get();
+        ff->plain_capture = true;
+        return ff;
+    };
+    auto* first = stage(result.crossings[1].dest_signal);
+    auto* second = stage("top.u_b.sync2");
+    auto connect = [&](FFNode* to) {
+        auto& edge = result.edges.emplace_back();
+        edge.source = first;
+        edge.dest = to;
+    };
+    connect(second);
+    connect(second);
+    ReportGenerator generator(result, true);
+    const auto path = fs::temp_directory_path() / ("svlens_repeat_" + std::to_string(getpid()));
+    auto check = [&](bool present) {
+        REQUIRE(generator.generateJSON(path));
+        std::ifstream json(path);
+        const std::string text((std::istreambuf_iterator<char>(json)), {});
+        fs::remove(path);
+        CHECK((text.find("cdc_INFO_001_2ff") != std::string::npos) == present);
+        REQUIRE(generator.generateSVA(path));
+        std::ifstream sva(path);
+        const std::string code((std::istreambuf_iterator<char>(sva)), {});
+        fs::remove(path);
+        CHECK((code.find("cdc_INFO_001_2ff: assert property") != std::string::npos) == present);
+    };
+    check(true);
+    connect(stage("top.u_b.other"));
+    check(false);
+    result.edges.back().has_comb_logic = true;
+    check(true);
+    stage(first->hier_path);
+    check(false);
+}

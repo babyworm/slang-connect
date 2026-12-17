@@ -238,15 +238,62 @@ static std::map<std::string, ResetUsageRecord> collectResetUsage(const AnalysisR
     return usage;
 }
 
+// Rebuild per report so all references stay local to the current analysis.
+struct ReportIndex {
+    const ClockDatabase& clocks;
+    // Locations use the first driver, toggle sources use the last. Chain
+    // stages and primitive assertions require a unique driver.
+    struct Match {
+        const FFNode* first = nullptr;
+        const FFNode* last = nullptr;
+    };
+    std::unordered_map<std::string_view, Match> nodes;
+    std::unordered_map<const FFNode*, const FFNode*> next;
+
+    explicit ReportIndex(const AnalysisResult& result, bool includeStages) : clocks(result.clock_db) {
+        nodes.reserve(result.ff_nodes.size());
+        for (const auto& ff : result.ff_nodes) {
+            auto& match = nodes[ff->hier_path];
+            if (!match.first)
+                match.first = ff.get();
+            match.last = ff.get();
+        }
+        if (!includeStages)
+            return;
+        for (const auto& edge : result.edges) {
+            if (!edge.source || !edge.dest || edge.has_comb_logic || edge.dest->domain != edge.source->domain)
+                continue;
+            auto [it, inserted] = next.emplace(edge.source, edge.dest);
+            if (!inserted && it->second != edge.dest)
+                it->second = nullptr; // Distinct successors make a chain ambiguous.
+        }
+    }
+
+    Match find(std::string_view path) const {
+        const auto it = nodes.find(path);
+        return it == nodes.end() ? Match{} : it->second;
+    }
+
+    const FFNode* unique(std::string_view path) const {
+        const auto match = find(path);
+        return match.first == match.last ? match.first : nullptr;
+    }
+
+    const FFNode* successor(const FFNode* ff) const {
+        const auto it = next.find(ff);
+        return it == next.end() ? nullptr : it->second;
+    }
+};
+
 static std::vector<std::string> svaUniqueIds(const std::vector<CrossingReport>& crossings);
-static std::optional<SvaSyncAssertion> svaSyncAssertion(const AnalysisResult& result, const CrossingReport& crossing,
+static std::optional<SvaSyncAssertion> svaSyncAssertion(const ReportIndex& index, const CrossingReport& crossing,
                                                         const std::string& safe_id);
 static std::optional<SvaFifoGrayAssertion>
-svaFifoGrayAssertion(const AnalysisResult& result, const CrossingReport& crossing, const std::string& safe_id);
+svaFifoGrayAssertion(const ReportIndex& index, const CrossingReport& crossing, const std::string& safe_id);
 static std::optional<SvaFifoTransferAssertion>
-svaFifoTransferAssertion(const AnalysisResult& result, const CrossingReport& crossing, const std::string& safe_id);
-static std::optional<SvaReqAckAssertion> svaReqAckAssertion(const AnalysisResult& result,
-                                                            const CrossingReport& crossing, const std::string& safe_id);
+svaFifoTransferAssertion(const ReportIndex& index, const CrossingReport& crossing, const std::string& safe_id);
+static std::optional<SvaReqAckAssertion> svaReqAckAssertion(const ReportIndex& index, const CrossingReport& crossing,
+                                                            const std::string& safe_id);
 static std::optional<SvaReqAckDataAssertion> svaReqAckDataAssertion(const CrossingReport& crossing,
                                                                     const std::string& safe_id);
 
@@ -911,20 +958,22 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
     out << "  ],\n";
 
     const auto svaIds = includeSvaIds_ ? svaUniqueIds(result_.crossings) : std::vector<std::string>{};
-    std::unordered_map<std::string, const FFNode*> ffByPath;
-    for (const auto& ff : result_.ff_nodes)
-        ffByPath.emplace(ff->hier_path, ff.get());
+    const ReportIndex index(result_, includeSvaIds_);
+    std::unordered_map<std::string, std::string> escapedPaths;
     auto writeSourceLocation = [&](const char* prefix, const std::string& signal) {
         if (!result_.sourceManager)
             return;
-        const auto it = ffByPath.find(signal);
-        if (it == ffByPath.end() || !it->second->location.valid())
+        const auto* ff = index.find(signal).first;
+        if (!ff || !ff->location.valid())
             return;
-        const auto location = it->second->location;
+        const auto location = ff->location;
         const std::string filename(result_.sourceManager->getFileName(location));
         if (filename.empty())
             return;
-        out << ", \"" << prefix << "_file\": \"" << jsonEscape(commoncli::reportPath(filename)) << "\"";
+        auto [file, inserted] = escapedPaths.try_emplace(filename);
+        if (inserted)
+            file->second = jsonEscape(commoncli::reportPath(filename));
+        out << ", \"" << prefix << "_file\": \"" << file->second << "\"";
         out << ", \"" << prefix << "_line\": " << result_.sourceManager->getLineNumber(location);
         out << ", \"" << prefix << "_column\": " << result_.sourceManager->getColumnNumber(location);
     };
@@ -966,13 +1015,13 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
         out << ", \"rule\": \"" << jsonEscape(c.rule) << "\"";
         if (includeSvaIds_) {
             std::vector<std::string> assertionIds;
-            if (auto assertion = svaSyncAssertion(result_, c, svaIds[i]))
+            if (auto assertion = svaSyncAssertion(index, c, svaIds[i]))
                 assertionIds.push_back(assertion->label);
-            if (auto assertion = svaFifoGrayAssertion(result_, c, svaIds[i]))
+            if (auto assertion = svaFifoGrayAssertion(index, c, svaIds[i]))
                 assertionIds.push_back(assertion->label);
-            if (auto assertion = svaFifoTransferAssertion(result_, c, svaIds[i]))
+            if (auto assertion = svaFifoTransferAssertion(index, c, svaIds[i]))
                 assertionIds.push_back(assertion->label);
-            if (auto assertion = svaReqAckAssertion(result_, c, svaIds[i]))
+            if (auto assertion = svaReqAckAssertion(index, c, svaIds[i]))
                 assertionIds.push_back(assertion->label);
             if (auto assertion = svaReqAckDataAssertion(c, svaIds[i]))
                 assertionIds.push_back(assertion->label);
@@ -1217,7 +1266,7 @@ static std::vector<std::string> svaUniqueIds(const std::vector<CrossingReport>& 
     return names;
 }
 
-static std::optional<SvaSyncAssertion> svaSyncAssertion(const AnalysisResult& result, const CrossingReport& crossing,
+static std::optional<SvaSyncAssertion> svaSyncAssertion(const ReportIndex& index, const CrossingReport& crossing,
                                                         const std::string& safe_id) {
     if ((crossing.category != ViolationCategory::Info && crossing.category != ViolationCategory::Caution) ||
         !isFlopChainSync(crossing.sync_type) || !crossing.dest_domain || !crossing.dest_domain->source)
@@ -1233,29 +1282,10 @@ static std::optional<SvaSyncAssertion> svaSyncAssertion(const AnalysisResult& re
         return std::nullopt;
     SvaSyncAssertion assertion;
 
-    const FFNode* first = nullptr;
-    for (const auto& ff : result.ff_nodes) {
-        if (ff->hier_path != crossing.dest_signal)
-            continue;
-        if (first)
-            return std::nullopt;
-        first = ff.get();
-    }
+    const auto* first = index.unique(crossing.dest_signal);
     if (!first || first->domain != crossing.dest_domain || first->declared_path.empty() ||
         !svaExpressionSafe(first->clock_path, assertion.clock))
         return std::nullopt;
-
-    auto nextStage = [&](const FFNode* stage) -> const FFNode* {
-        const FFNode* next = nullptr;
-        for (const auto& edge : result.edges) {
-            if (edge.source != stage || !edge.dest || edge.has_comb_logic || edge.dest->domain != crossing.dest_domain)
-                continue;
-            if (next && next != edge.dest)
-                return nullptr;
-            next = edge.dest;
-        }
-        return next;
-    };
 
     // The assertion covers the counted chain up to the first stage it cannot
     // state as a transfer: one that is not a pure capture (an enable, logic
@@ -1275,7 +1305,7 @@ static std::optional<SvaSyncAssertion> svaSyncAssertion(const AnalysisResult& re
     const FFNode* prior = first;
     std::vector<const FFNode*> stages{first};
     while (stages.size() < stageCount) {
-        const FFNode* next = nextStage(prior);
+        const FFNode* next = index.successor(prior);
         if (!next || std::find(stages.begin(), stages.end(), next) != stages.end() || next->declared_path.empty() ||
             next->width <= 0 || prior->width != next->width || !next->plain_capture)
             break;
@@ -1317,19 +1347,12 @@ static std::optional<SvaSyncAssertion> svaSyncAssertion(const AnalysisResult& re
 }
 
 static std::optional<SvaFifoGrayAssertion>
-svaFifoGrayAssertion(const AnalysisResult& result, const CrossingReport& crossing, const std::string& safe_id) {
+svaFifoGrayAssertion(const ReportIndex& index, const CrossingReport& crossing, const std::string& safe_id) {
     if ((crossing.category != ViolationCategory::Info && crossing.category != ViolationCategory::Caution) ||
         crossing.sync_type == SyncType::None || !crossing.source_domain || !crossing.source_domain->source)
         return std::nullopt;
 
-    const FFNode* source = nullptr;
-    for (const auto& ff : result.ff_nodes) {
-        if (ff->hier_path != crossing.source_signal)
-            continue;
-        if (source)
-            return std::nullopt;
-        source = ff.get();
-    }
+    const auto* source = index.unique(crossing.source_signal);
     if (!source || source->domain != crossing.source_domain || source->primitive_name != "prim_fifo_async" ||
         source->width < 2 || !source->reset || !source->reset->is_async ||
         source->reset->polarity != ResetSignal::Polarity::ActiveLow)
@@ -1372,10 +1395,10 @@ svaFifoGrayAssertion(const AnalysisResult& result, const CrossingReport& crossin
 }
 
 static std::optional<SvaFifoTransferAssertion>
-svaFifoTransferAssertion(const AnalysisResult& result, const CrossingReport& crossing, const std::string& safe_id) {
+svaFifoTransferAssertion(const ReportIndex& index, const CrossingReport& crossing, const std::string& safe_id) {
     if (!crossing.fifo_transfer_contract)
         return std::nullopt;
-    const auto gray = svaFifoGrayAssertion(result, crossing, safe_id);
+    const auto gray = svaFifoGrayAssertion(index, crossing, safe_id);
     if (!gray)
         return std::nullopt;
     const auto& contract = *crossing.fifo_transfer_contract;
@@ -1399,27 +1422,15 @@ svaFifoTransferAssertion(const AnalysisResult& result, const CrossingReport& cro
     return assertion;
 }
 
-static std::optional<SvaReqAckAssertion>
-svaReqAckAssertion(const AnalysisResult& result, const CrossingReport& crossing, const std::string& safe_id) {
+static std::optional<SvaReqAckAssertion> svaReqAckAssertion(const ReportIndex& index, const CrossingReport& crossing,
+                                                            const std::string& safe_id) {
     if ((crossing.category != ViolationCategory::Info && crossing.category != ViolationCategory::Caution) ||
         crossing.sync_type != SyncType::Handshake || !crossing.source_domain || !crossing.dest_domain ||
         !crossing.dest_domain->source)
         return std::nullopt;
 
-    const FFNode* source = nullptr;
-    const FFNode* dest = nullptr;
-    for (const auto& ff : result.ff_nodes) {
-        if (ff->hier_path == crossing.source_signal) {
-            if (source)
-                return std::nullopt;
-            source = ff.get();
-        }
-        if (ff->hier_path == crossing.dest_signal) {
-            if (dest)
-                return std::nullopt;
-            dest = ff.get();
-        }
-    }
+    const auto* source = index.unique(crossing.source_signal);
+    const auto* dest = index.unique(crossing.dest_signal);
     if (!source || !dest || source->domain != crossing.source_domain || dest->domain != crossing.dest_domain ||
         source->primitive_name != "prim_sync_reqack" || source->width != 1 || dest->width != 1 || !source->reset ||
         !dest->reset || !source->reset->is_async || !dest->reset->is_async ||
@@ -1440,8 +1451,8 @@ svaReqAckAssertion(const AnalysisResult& result, const CrossingReport& crossing,
         return std::nullopt;
 
     auto hasAlias = [&](const std::string& from, const std::string& to) {
-        const auto it = result.clock_db.directed_aliases.find(from);
-        return it != result.clock_db.directed_aliases.end() &&
+        const auto it = index.clocks.directed_aliases.find(from);
+        return it != index.clocks.directed_aliases.end() &&
                std::find(it->second.begin(), it->second.end(), to) != it->second.end();
     };
     const auto firstReset = prefix + ".req_sync.rst_ni";
@@ -1513,6 +1524,7 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
     out << "module svlens_cdc_assertions;\n\n";
 
     const auto ids = svaUniqueIds(result_.crossings);
+    const ReportIndex index(result_, true);
     for (size_t i = 0; i < result_.crossings.size(); ++i) {
         const auto& c = result_.crossings[i];
         const auto& id_safe = ids[i];
@@ -1550,20 +1562,10 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
             // doc-only block so the report stays parseable.
             std::string src_expr;
             std::string dst_clk_expr;
-            const FFNode* destFF = nullptr;
-            const FFNode* sourceFF = nullptr;
-            bool ambiguousDest = false;
-            for (const auto& ff : result_.ff_nodes) {
-                if (ff->hier_path == c.source_signal)
-                    sourceFF = ff.get();
-                if (ff->hier_path != c.dest_signal)
-                    continue;
-                if (destFF)
-                    ambiguousDest = true;
-                destFF = ff.get();
-            }
+            const auto* destFF = index.unique(c.dest_signal);
+            const auto* sourceFF = index.find(c.source_signal).last;
             const auto& sourcePath = sourceFF ? svaSignalPath(*sourceFF) : c.source_signal;
-            if (!ambiguousDest && destFF && destFF->domain == c.dest_domain && !destFF->declared_path.empty() &&
+            if (destFF && destFF->domain == c.dest_domain && !destFF->declared_path.empty() &&
                 (!sourceFF || !sourceFF->declared_path.empty()) && svaExpressionSafe(sourcePath, src_expr) &&
                 svaExpressionSafe(destFF->clock_path, dst_clk_expr)) {
                 out << "property cdc_" << id_safe << "_src_toggle;\n";
@@ -1576,10 +1578,10 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
                 out << "// cover property skipped. Triage via the JSON report.\n";
             }
         } else {
-            const auto stageAssertion = svaSyncAssertion(result_, c, id_safe);
-            const auto fifoAssertion = svaFifoGrayAssertion(result_, c, id_safe);
-            const auto fifoTransferAssertion = svaFifoTransferAssertion(result_, c, id_safe);
-            const auto reqAckAssertion = svaReqAckAssertion(result_, c, id_safe);
+            const auto stageAssertion = svaSyncAssertion(index, c, id_safe);
+            const auto fifoAssertion = svaFifoGrayAssertion(index, c, id_safe);
+            const auto fifoTransferAssertion = svaFifoTransferAssertion(index, c, id_safe);
+            const auto reqAckAssertion = svaReqAckAssertion(index, c, id_safe);
             const auto dataHoldAssertion = svaReqAckDataAssertion(c, id_safe);
             if (stageAssertion) {
                 const size_t asserted = stageAssertion->stage_pairs.size() + 1;
