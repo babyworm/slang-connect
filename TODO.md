@@ -80,6 +80,10 @@ cdc (each is documented where noted):
   (`task t(); q <= a;`) is not modelled as its driver.
 - [ ] `--emit-sva` writes no assertion for a synchronizer stage written by a
   task (the inline form gets one).
+- [ ] A `disable` (and likely a `wait`) in a task body is not a condition:
+  `if (en) disable blk; o = a;` writes o with a alone, so a crossing from
+  the flop driving en is missed (exit 0). Main misses it too, since it did
+  not treat task outputs as writes.
 - [ ] Task outputs written in loops, by partial or compound assignment or by
   nested calls read every argument, and a `return` inside a branch or loop
   makes the whole body do so; comb drivers and `--extended-checks` read the
