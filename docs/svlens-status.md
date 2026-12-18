@@ -366,12 +366,28 @@ Dependency bootstrap:
   the drivers of those bits: selects, concatenations, replications and
   conversions pass bits through, and any other operator is logic. Same-named
   nets in different generate blocks are distinct. A function call reads its
-  arguments (`$bits`-like queries excepted). Paths through logic are marked
-  combinational. Limits: logic inside the capturing `always_ff` is not
-  marked combinational, and a function body that reads module signals
-  directly is not followed. The walk runs only when the name maps find no
-  flop, and one query records at most 100000 new (instance, signal, bits)
-  keys.
+  arguments (`$bits`-like queries excepted) and the module signals its body
+  reads, through nested calls; the body of a package, class or interface
+  subroutine is not followed. A body read behind an index reads the bits
+  the call's constant arguments select (`rd(i)` with a genvar `i` and
+  `return q[k];` reads `q[i]`), and the whole signal otherwise (a
+  run-time argument, an argument the body changes, a recursive call). A task
+  called as a statement writes each output argument with each value its
+  body can leave there (through if and case, the conditions on the way read
+  too): a constant, an input argument's actual, a module signal read where
+  the task is declared. An output written in a loop, partly, by a nested
+  call, or with an expression of the task's arguments or locals is logic
+  reading the arguments and module signals that reach it (every argument
+  when a local or a loop is in the way, every body read when a call is).
+  Paths through logic are marked combinational; a user function call the
+  capturing flop
+  assigns is logic unless its body only returns a signal, a select of one
+  or an argument that is no logic, possibly through locals assigned in turn
+  before. A function body's read is looked up where the function is
+  declared, not in a calling generate block that declares a signal of the
+  same name. Limits: logic inside the capturing `always_ff` is not
+  marked combinational. The walk runs only when the name maps find no flop,
+  and one query records at most 100000 new (instance, signal, bits) keys.
 - Combinational logic in front of a crossing with no synchronizer (an
   `assign` alias included) keeps the `Ac_cdc01` VIOLATION (severity
   `high`); its recommendation adds `[Ac_cdc02, Ac_glitch01] combinational

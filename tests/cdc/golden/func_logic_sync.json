@@ -1,0 +1,1 @@
+{"expected_violations": 1, "expected_infos": 2, "expected_crossings": 5, "expected_sync_types": ["two_ff", "two_ff", "none", "two_ff", "two_ff"]}

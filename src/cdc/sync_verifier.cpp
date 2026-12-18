@@ -255,19 +255,15 @@ bool SyncVerifier::missesRequiredStages(const CrossingReport& crossing) const {
 
 const FFEdge* SyncVerifier::findEdge(const std::string& source_signal,
                                       const std::string& dest_signal) const {
-    // Use ff_by_path_ to find the source FFNode, then edges_from_ for its edges
+    // Use ff_by_path_ to find the source FFNode, then edge_to_ for the edge
     auto ff_it = ff_by_path_.find(source_signal);
     if (ff_it == ff_by_path_.end()) return nullptr;
 
-    auto edge_it = edges_from_.find(ff_it->second);
-    if (edge_it == edges_from_.end()) return nullptr;
-
-    for (auto* edge : edge_it->second) {
-        if (edge->dest && edge->dest->hier_path == dest_signal) {
-            return edge;
-        }
-    }
-    return nullptr;
+    auto edge_it = edge_to_.find(ff_it->second);
+    if (edge_it == edge_to_.end())
+        return nullptr;
+    const auto dest_it = edge_it->second.find(dest_signal);
+    return dest_it == edge_it->second.end() ? nullptr : dest_it->second;
 }
 
 void SyncVerifier::detectReconvergence() {
@@ -470,12 +466,15 @@ void SyncVerifier::analyze() {
             it->second = nullptr;
     }
     edges_from_.clear();
+    edge_to_.clear();
     // An intermediate wire can hide multiple inputs from the first
     // flop's syntactic fan-in. Use the bit graph for scalar logic.
     std::unordered_map<const FFNode*, std::vector<const FFEdge*>> logicInputs;
     for (auto& edge : edges_) {
         if (edge.source) {
             edges_from_[edge.source].push_back(&edge);
+            if (edge.dest)
+                edge_to_[edge.source].try_emplace(edge.dest->hier_path, &edge);
             if (edge.dest && edge.dest->width == 1 && !edge.control_only)
                 logicInputs[edge.dest].push_back(&edge);
         }

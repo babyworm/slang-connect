@@ -17,7 +17,7 @@ when the file is below it, and absolute otherwise, never `../`.
 - Same input + same options => identical JSON output
 
 ## Top-level keys
-- `version` -- report format version, `"1.2"` (see [Versions](#versions))
+- `version` -- report format version, `"1.3"` (see [Versions](#versions))
 - `tool_version` -- svlens version, e.g. `"0.4.0"`
 - `top` -- the `--top` module
 - `options` -- run options a baseline must share
@@ -231,10 +231,15 @@ normalization (`options`), or by svlens 0.3.x (which lists a root key twice)
 is rejected with exit 255. A baseline whose `tool_version` or `version`
 differs from this run's is compared with a warning (cone rules can change
 between versions). An option the baseline does not record (a report written
-before svlens recorded it) is not checked; a warning names it.
+before svlens recorded it) is not checked; a warning names it. The warnings
+go to stderr and to `warnings`, so an archived report keeps them.
 
 - `baseline` -- the path as given on the command line; for a pipe this is,
   e.g., `/dev/fd/63` or `/dev/stdin`
+- `warnings` -- the baseline warnings in stderr order, each the text that
+  follows `--baseline '<path>' ` on its stderr line (option names as
+  `svlens metrics` spells them, also under `svlens all`); `[]` when there
+  are none. `metrics_report.md` lists them under "Baseline warnings".
 - `total_raw_delta` -- sum of `root_diffs[*].raw_delta`
 - `total_norm_delta` -- sum of `root_diffs[*].norm_delta`
 - `regressions`
@@ -299,7 +304,10 @@ One entry per root in `roots[]`, in the same order.
 | `provenance_backed` | Full backward cone extracted with provenance-preserving transform graph |
 
 ## Versions
-- `1.2`, first written by svlens 0.4.0. Differs from `1.1` by the
+- `1.3`, first written by svlens builds after the 0.5.3 release (their
+  `tool_version` can still say `0.5.3`). Differs from `1.2` by
+  `baseline_diff.warnings`.
+- `1.2`, written by svlens 0.4.0 through 0.5.3. Differs from `1.1` by the
   `options` object (`roots`, `topk`, `max_depth`, `max_for_unroll`,
   `normalize_bit_lanes`, `lane_min_width`), `summary.roots_listed` and
   `summary.roots_truncated`, `unsupported[*].source_locs` and

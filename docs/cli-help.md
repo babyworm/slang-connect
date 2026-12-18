@@ -606,7 +606,8 @@ How stages are counted:
   establish a second stage.
 - The capture flop may feed other flops besides stage 2. Counting goes on,
   but the crossing becomes a CAUTION with `Ac_cdc05` (data used before the
-  synchronizer chain completes).
+  synchronizer chain completes). `--no-check-clock-mux` does not turn this
+  CAUTION off; it disables only the clock-mux use of `Ac_cdc05` below.
 - From stage 3 on, a flop counts only when it is fed directly by the
   previous stage, with no logic in between, at the same width, the previous
   stage drives no other flop, and the flop is a plain copy of it. A plain
@@ -804,7 +805,8 @@ are elaborated, but their flops, clocks and crossings are not reported.
 
 Defaults: output directory `./metrics_reports`, `--format json`
 (`json | md | all`; `both` is an alias of `all`). `metrics_report.md` has a
-Baseline Diff section when `--baseline` is given. `--emit-cones` and
+Baseline Diff section when `--baseline` is given, with a "Baseline warnings"
+list when the baseline warnings below apply. `--emit-cones` and
 `--emit-raw-graph` detail is written only to `metrics_report.json`; with
 `--format md` the tool warns. `-q` prints only the summary lines; the
 reports are still written.
@@ -849,7 +851,9 @@ a `--baseline`.
   another report version is compared with a warning: cone rules can change
   between versions, so a delta can come from the tool. A baseline that does
   not record one of those options (written before svlens recorded them) is
-  compared with a warning naming the options it cannot check.
+  compared with a warning naming the options it cannot check. Both reports
+  keep these warnings: `baseline_diff.warnings` in the JSON (`[]` when there
+  are none) and a "Baseline warnings" list in the Markdown.
 - Cone semantics changed in v0.4.0; regenerate baselines written by earlier
   versions before gating on them. Roots fed by calls that are not inlined
   (interface subroutines, tasks) now count the signals those bodies read, so

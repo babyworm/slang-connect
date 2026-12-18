@@ -580,6 +580,39 @@ run id_series 1 --top id_series "$U/id_series.sv" -o "$W/ids" --format json -q
 has id_series out "VIOLATION-1 [Ac_cdc01] id_series.a3 (clk_a) -> id_series.o3 (clk_b)"
 file_lacks "$W/ids/cdc_report.json" 'VIOLATION-3'
 
+# --- A function body's read of a module signal is a source: the report
+# names and locates the clk_a flop itself, as for the read written in place
+run func_body 6 --top func_body_read "$F/func_body_read.sv" -o "$W/fbr" --format json
+crossing() { grep -Eq -- "$1" "$W/fbr/cdc_report.json" || { cat "$W/fbr/cdc_report.json" >&2; fail "no crossing in the report matches '$1'"; }; }
+crossing '"source": "func_body_read.a_fn", "dest": "func_body_read.q_fn",.*"path": \["a_fn"\],.*"source_line": 26,'
+crossing '"source": "func_body_read.a_nest", "dest": "func_body_read.q_nest",.*"path": \["a_nest"\],.*"source_line": 27,'
+crossing '"source": "func_body_read.a_comb", "dest": "func_body_read.q_comb",.*"path": \["m"\],.*"source_line": 28,'
+crossing '"source": "func_body_read.a_init", "dest": "func_body_read.q_init",.*"path": \["a_init"\],.*"source_line": 29,'
+crossing '"source": "func_body_read.bus\[0\]", "dest": "func_body_read.q_bit",.*"path": \["bus"\],.*"source_line": 33,'
+# A function body's read is looked up where the function is declared, not in
+# the generate block calling it, which declares its own a_shadow
+crossing '"source": "func_body_read.a_shadow", "dest": "func_body_read.g_shadow.q_shadow",.*"path": \["a_shadow"\],.*"source_line": 77,'
+file_lacks "$W/fbr/cdc_report.json" '"source": "func_body_read.g_shadow.a_shadow"'
+# --extended-checks: the clock rules no longer evaluate a user function call,
+# which crashed on a call with constant arguments
+run func_body_ext 6 --top func_body_read "$F/func_body_read.sv" -o "$W/fbx" --format json --extended-checks -q
+has func_body_ext out "VIOLATION-6 [Ac_cdc01] func_body_read.a_shadow (clk_a) -> func_body_read.g_shadow.q_shadow (clk_b)"
+# --extended-checks: a gated clock whose enable is a system function's value
+# (it crashed folding that value at the design root)
+run time_gated_ext 1 --top time_gated_clock "$U/time_gated_clock.sv" -o "$W/tg" --format json --extended-checks -q
+has time_gated_ext out "VIOLATION-CLKMUX-1 [Ac_cdc05] time_gated_clock.gclk -> time_gated_clock.q (gclk)"
+# A task's output argument is written with what the task reads
+run task_output 4 --top task_output_read "$F/task_output_read.sv" -o "$W/fbr" --format json
+crossing '"source": "task_output_read.a_body", "dest": "task_output_read.q_body",.*"path": \["a_body"\],.*"source_line": 23,'
+crossing '"source": "task_output_read.a_arg", "dest": "task_output_read.q_arg",.*"path": \["a_arg"\],.*"source_line": 24,'
+crossing '"source": "task_output_read.a_comb", "dest": "task_output_read.q_comb",.*"path": \["m"\],.*"source_line": 25,'
+# A task's inout argument passes its incoming value in; one the task
+# overwrites with a constant does not
+run task_inout 2 --top task_inout_read "$F/task_inout_read.sv" -o "$W/tio" --format json
+file_has "$W/tio/cdc_report.json" '"source": "task_inout_read.a_tmp", "dest": "task_inout_read.q_tmp"'
+file_has "$W/tio/cdc_report.json" '"source": "task_inout_read.a_out", "dest": "task_inout_read.q_out"'
+file_lacks "$W/tio/cdc_report.json" '"source": "task_inout_read.a_clr"'
+
 # --- A clock-YAML group can name a clock found only on a flop's event control
 printf 'domain_groups:\n  related:\n    - [aclk, pclk]\n' >"$W/eoc.yaml"
 run eoc_related 0 --top event_only_clocks "$U/event_only_clocks.sv" -o "$W/eoc" --format json --clock-yaml "$W/eoc.yaml"

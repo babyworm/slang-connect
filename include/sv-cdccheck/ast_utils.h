@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -13,6 +14,9 @@
 
 namespace slang::ast {
 class CallExpression;
+class Symbol;
+class SubroutineSymbol;
+class ValueSymbol;
 class EvalContext;
 class GenerateBlockSymbol;
 } // namespace slang::ast
@@ -32,13 +36,68 @@ std::string generateBlockName(const slang::ast::GenerateBlockSymbol& block);
 /// ($bits, $size, $left, ...).
 std::span<const slang::ast::Expression* const> callReads(const slang::ast::CallExpression& call);
 
+/// The variables a call's inout arguments pass in. slang wraps each such
+/// actual in an lvalue argument assignment, which reads nothing itself.
+std::vector<const slang::ast::Expression*> inoutReads(const slang::ast::CallExpression& call);
+
+/// A dynamic index (a select's selector or bound) and the constant a call's
+/// arguments give it.
+using FixedIndex = std::pair<const slang::ast::Expression*, int32_t>;
+
+/// One read in a called subroutine's body: the expression, and the dynamic
+/// indices in it that the call's constant arguments fix.
+struct BodyRead {
+    const slang::ast::Expression* expr = nullptr;
+    std::vector<FixedIndex> fixed;
+};
+
+/// The reads of module signals in the body of the user function or task a
+/// call runs, and in the bodies of those it calls in turn: a function's
+/// result can depend on them as on its arguments. Its arguments and locals
+/// are not module signals. A read behind a dynamic index reads the whole
+/// signal, unless the index is fixed by constant arguments (`rd(3)` with
+/// `return q[k];` reads q[3]: see FixedIndices). Only a subroutine declared
+/// in a module is read; one of a package, class or interface gives none.
+std::vector<BodyRead> subroutineReads(const slang::ast::CallExpression& call);
+
+/// While alive, the selects in selectedIndices() (and so the bits a read
+/// names) take these indices as the given constants.
+class FixedIndices {
+public:
+    explicit FixedIndices(std::span<const FixedIndex> fixed);
+    ~FixedIndices();
+    FixedIndices(const FixedIndices&) = delete;
+    FixedIndices& operator=(const FixedIndices&) = delete;
+
+private:
+    std::span<const FixedIndex> saved_;
+};
+
+struct SubroutineReadsCacheData;
+
+/// While alive, subroutineReads() keeps what it finds per subroutine and per
+/// call. Install one around the analysis of one compilation; without one,
+/// every call walks its subroutine bodies again.
+class SubroutineReadsCache {
+public:
+    SubroutineReadsCache();
+    ~SubroutineReadsCache();
+    SubroutineReadsCache(const SubroutineReadsCache&) = delete;
+    SubroutineReadsCache& operator=(const SubroutineReadsCache&) = delete;
+
+private:
+    std::unique_ptr<SubroutineReadsCacheData> data_;
+    SubroutineReadsCacheData* saved_;
+};
+
 /// Elaboration puts named pattern elements in declaration order.
 std::span<const slang::ast::Expression* const> positionalOperands(const slang::ast::Expression& expr);
 
 /// Collect all referenced signal names from an expression (RHS of assignment).
 /// Handles NamedValue, HierarchicalValue, UnaryOp, BinaryOp, ConditionalOp,
-/// Concatenation, ElementSelect, RangeSelect, Conversion and the arguments
-/// a function call reads (callReads).
+/// Concatenation, ElementSelect, RangeSelect, Conversion, the arguments a
+/// function call reads (callReads) and the module signals its body reads
+/// (subroutineReads).
 void collectReferencedSignals(const slang::ast::Expression& expr,
                               std::vector<std::string>& signals);
 
@@ -93,6 +152,63 @@ void splitAssignmentTargets(
     const slang::ast::AssignmentExpression& assign,
     const std::function<void(std::string, std::vector<std::string>, const slang::ast::Expression& target,
                              const slang::ast::Expression* rhs)>& emit);
+
+/// The value a subroutine body leaves in @p target (its return value
+/// variable or an output argument) when that is one value whatever path
+/// the body takes, a local holding a plain copy of another value standing
+/// for that value. The body may declare and assign its locals, arguments
+/// and return value, branch on if and case, and return at its end. A
+/// variable written any other way (in a loop, partly, as a nested call's
+/// output) has no known value; a return inside a branch or a loop leaves
+/// every variable unknown. nullptr for an unknown target, one never
+/// assigned, or one assigned under a condition.
+const slang::ast::Expression* subroutineResult(const slang::ast::SubroutineSymbol& sub,
+                                               const slang::ast::ValueSymbol& target);
+
+/// What a task or void function call reads where it stands for the value
+/// of output arguments splitCallOutputs could not follow: the arguments and
+/// module signals that reach those outputs.
+struct TaskOutputReads {
+    std::vector<const slang::ast::Expression*> arguments;
+    /// The module signals whose body reads are kept; nullopt keeps them all.
+    std::optional<std::vector<const slang::ast::Symbol*>> signals;
+    /// Whether @p read, one of subroutineReads(call), is kept.
+    bool keeps(const slang::ast::Expression& read) const;
+};
+
+/// For a task or void function call, what it reads as the value of the
+/// output CallOutputScope names, or else of every output it stands for;
+/// nullopt for any other call, or when those outputs can read everything
+/// (callReads and subroutineReads apply).
+std::optional<TaskOutputReads> taskOutputReads(const slang::ast::CallExpression& call);
+
+/// While alive, taskOutputReads gives what reaches @p output, an output
+/// argument (lvalue argument) of the call read, alone.
+class CallOutputScope {
+public:
+    explicit CallOutputScope(const slang::ast::AssignmentExpression* output);
+    ~CallOutputScope();
+    CallOutputScope(const CallOutputScope&) = delete;
+    CallOutputScope& operator=(const CallOutputScope&) = delete;
+
+private:
+    const slang::ast::AssignmentExpression* saved_;
+};
+
+/// splitAssignmentTargets for the output arguments of a task or function
+/// called as a statement. Each output is written once per value its body
+/// can leave in it (an if or case gives several, each with the conditions
+/// it depends on as `guards`), in the caller's terms: a constant, the
+/// actual of an input argument, or a read of module signals the body does
+/// not write. An unknown value (see subroutineResult), or one computed from
+/// the body's arguments or locals, writes the output with the whole call:
+/// what taskOutputReads gives for it.
+void splitCallOutputs(
+    const slang::ast::CallExpression& call,
+    const std::function<void(const slang::ast::AssignmentExpression& output, std::string lhs_name,
+                             std::vector<std::string> rhs_signals, const slang::ast::Expression& target,
+                             const slang::ast::Expression& value,
+                             std::span<const slang::ast::Expression* const> guards)>& emit);
 
 /// True when @p expr copies one signal unchanged: a variable, net or struct
 /// member reference, or one constant-index bit of it, through

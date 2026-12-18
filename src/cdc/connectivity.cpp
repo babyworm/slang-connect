@@ -9,9 +9,11 @@
 #include "slang/ast/symbols/ParameterSymbols.h"
 #include "slang/ast/symbols/BlockSymbols.h"
 #include "slang/ast/symbols/VariableSymbols.h"
+#include "slang/ast/symbols/SubroutineSymbols.h"
 #include "slang/ast/TimingControl.h"
 #include "slang/ast/statements/MiscStatements.h"
 #include "slang/ast/statements/ConditionalStatements.h"
+#include "slang/ast/statements/LoopStatements.h"
 #include "slang/ast/expressions/MiscExpressions.h"
 #include "slang/ast/expressions/LiteralExpressions.h"
 #include "slang/ast/expressions/AssignmentExpressions.h"
@@ -33,6 +35,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <tuple>
@@ -487,6 +490,9 @@ struct SignalBits {
     // A member of rows[i] can come from the same field of any row.
     int64_t stride = 0;
     int64_t count = 1;
+    // Read in the body of a called subroutine, where its name is looked up
+    // from the subroutine's declaration, not from the reader.
+    bool in_body = false;
 
     // Contiguous full rows share one interval. Keep partial fields separate.
     void mergeWholeRows() {
@@ -704,11 +710,27 @@ void collectReads(const slang::ast::Expression& expr, std::vector<SignalBits>& r
     case EK::Conversion:
         collectReads(expr.as<slang::ast::ConversionExpression>().operand(), reads);
         return;
-    case EK::Call:
-        for (const auto* arg : callReads(expr.as<slang::ast::CallExpression>()))
+    case EK::Call: {
+        const auto& call = expr.as<slang::ast::CallExpression>();
+        const auto task = taskOutputReads(call);
+        for (const auto* arg : task ? std::span<const slang::ast::Expression* const>(task->arguments) : callReads(call))
             if (arg)
                 collectReads(*arg, reads);
+        // No output taskOutputReads follows reads an inout's incoming value.
+        if (!task)
+            for (const auto* arg : inoutReads(call))
+                collectReads(*arg, reads);
+        const auto body = reads.size();
+        for (const auto& read : subroutineReads(call)) {
+            if (task && !task->keeps(*read.expr))
+                continue;
+            const FixedIndices fixed(read.fixed);
+            collectReads(*read.expr, reads);
+        }
+        for (auto i = body; i < reads.size(); ++i)
+            reads[i].in_body = true;
         return;
+    }
     default:
         return;
     }
@@ -880,9 +902,18 @@ struct Driver {
     bool loop = false;
 };
 
+// A net's drivers by their lowest bit, and the highest bit any of them up to
+// each place reaches: a read of a few bits of a net that a generate loop
+// writes bit by bit finds its drivers without scanning every entry's.
+struct DriverIndex {
+    std::vector<uint32_t> order; // positions in the net's driver list
+    std::vector<int64_t> reach;
+};
+
 // Facts about one instance that do not depend on its hierarchical path.
 struct InstanceFacts {
     std::unordered_map<const slang::ast::Symbol*, std::vector<Driver>> drivers;
+    std::unordered_map<const slang::ast::Symbol*, DriverIndex> driver_index;
     // Input port (its net or variable) -> its connection in the instantiating scope.
     std::unordered_map<const slang::ast::Symbol*, const slang::ast::Expression*> inputs;
     // The body and its generate blocks -> path below the instance, and back.
@@ -997,13 +1028,17 @@ void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_pa
             if (combinational) {
                 std::vector<AssignInfo> writes;
                 collectAssignments(body, writes);
-                const slang::ast::AssignmentExpression* last = nullptr;
+                const AssignInfo* last = nullptr;
                 for (const auto& write : writes) {
-                    if (write.assignment == last)
+                    // One driver per assignment; a task output has one per value it can take.
+                    if (last && write.assignment == last->assignment &&
+                        (!write.assignment->isLValueArg() ||
+                         (write.value == last->value && write.guards == last->guards)))
                         continue;
-                    last = write.assignment;
+                    last = &write;
                     Driver source;
-                    source.value = &write.assignment->right();
+                    // A task's output argument is written with the value the call gives it.
+                    source.value = write.assignment->isLValueArg() ? write.value : &write.assignment->right();
                     source.guards = write.guards;
                     if (block.procedureKind == PK::AlwaysComb && !write.assignment->isCompound() &&
                         !write.assignment->isNonBlocking()) {
@@ -1089,7 +1124,33 @@ InstanceFacts collectInstanceFacts(const slang::ast::InstanceSymbol& inst) {
             facts.inputs.emplace(port.internalSymbol, expr);
     }
     collectScopeFacts(inst.body, "", facts);
+    for (const auto& [symbol, drivers] : facts.drivers) {
+        auto& index = facts.driver_index[symbol];
+        index.order.resize(drivers.size());
+        std::iota(index.order.begin(), index.order.end(), 0u);
+        std::ranges::stable_sort(index.order, {}, [&](uint32_t i) { return drivers[i].target.lo; });
+        int64_t reach = std::numeric_limits<int64_t>::min();
+        for (const auto i : index.order)
+            index.reach.push_back(reach = std::max(reach, drivers[i].target.hi));
+    }
     return facts;
+}
+
+// The drivers of any of `bits`, in the order they were collected.
+std::vector<const Driver*> driversOf(const std::vector<Driver>& drivers, const DriverIndex& index,
+                                     const BitRange& bits) {
+    std::vector<uint32_t> found;
+    // Every driver before `i` ends at or below bits.lo.
+    for (auto i = size_t(std::ranges::partition_point(index.reach, [&](int64_t hi) { return hi <= bits.lo; }) -
+                         index.reach.begin());
+         i < index.order.size() && drivers[index.order[i]].target.lo < bits.hi; ++i)
+        if (!intersect(bits, drivers[index.order[i]].target).empty())
+            found.push_back(index.order[i]);
+    std::ranges::sort(found);
+    std::vector<const Driver*> active;
+    for (const auto i : found)
+        active.push_back(&drivers[i]);
+    return active;
 }
 
 // In extended mode, retain both ends of a route. The output offsets here
@@ -1320,10 +1381,55 @@ void routeReads(const slang::ast::Expression& expr, BitRange want, Projection vi
         push(std::move(read), via);
 }
 
-bool computedValue(const slang::ast::Expression& expr) {
-    using EK = slang::ast::ExpressionKind;
-    const auto kind = expr.unwrapImplicitConversions().kind;
-    return kind == EK::UnaryOp || kind == EK::BinaryOp || kind == EK::Inside;
+// Logic: an operator, or a user function that does more than return a
+// signal or a select of one (a module signal, or an argument that is no
+// logic itself), as the same value written in place would be.
+bool computedValue(const slang::ast::Expression& expr, int depth = 0) {
+    using namespace slang::ast;
+    using EK = ExpressionKind;
+    const auto& value = expr.unwrapImplicitConversions();
+    if (value.kind != EK::Call)
+        return value.kind == EK::UnaryOp || value.kind == EK::BinaryOp || value.kind == EK::Inside;
+    const auto& call = value.as<CallExpression>();
+    if (call.isSystemCall())
+        return false;
+    const auto* sub = std::get<0>(call.subroutine);
+    // A function's value is its return value; a task's, its one output.
+    const ValueSymbol* target = sub ? sub->returnValVar : nullptr;
+    if (sub && !target) {
+        std::vector<const ValueSymbol*> outputs;
+        for (const auto* formal : sub->getArguments())
+            if (formal->direction == ArgumentDirection::Out)
+                outputs.push_back(formal);
+        if (outputs.size() == 1)
+            target = outputs.front();
+    }
+    const auto* result = target && depth < 8 ? subroutineResult(*sub, *target) : nullptr;
+    if (!result || computedValue(*result, depth + 1))
+        return true;
+    const auto* root = &result->unwrapImplicitConversions();
+    while (true) {
+        if (const auto* member = root->as_if<MemberAccessExpression>())
+            root = &member->value();
+        else if (const auto* element = root->as_if<ElementSelectExpression>())
+            root = &element->value();
+        else if (const auto* range = root->as_if<RangeSelectExpression>())
+            root = &range->value();
+        else
+            break;
+    }
+    const auto* ref = root->as_if<NamedValueExpression>();
+    if (!ref)
+        return false;
+    const auto formals = sub->getArguments();
+    for (size_t i = 0; i < formals.size() && i < call.arguments().size(); ++i)
+        if (&ref->symbol == formals[i])
+            return !call.arguments()[i] || computedValue(*call.arguments()[i], depth + 1);
+    // A local holds what the body computed into it.
+    for (const auto* scope = ref->symbol.getParentScope(); scope; scope = scope->asSymbol().getParentScope())
+        if (&scope->asSymbol() == sub)
+            return true;
+    return false;
 }
 
 struct BlockValue {
@@ -1377,6 +1483,8 @@ LocalValue captureLocal(const slang::ast::Expression& expr, const LocalValues& l
 
 BlockValue connectionReads(const AssignInfo& assign, const LocalValues& locals) {
     BlockValue value;
+    // A task call standing for an output reads only what reaches that output.
+    const CallOutputScope output(assign.assignment && assign.assignment->isLValueArg() ? assign.assignment : nullptr);
     if (assign.value) {
         collectReads(*assign.value, value.reads);
         value.computed = computedValue(*assign.value);
@@ -1385,6 +1493,11 @@ BlockValue connectionReads(const AssignInfo& assign, const LocalValues& locals) 
         collectIndexReads(*assign.target, value.reads);
     for (const auto* guard : assign.guards)
         collectReads(*guard, value.reads);
+    // A task output's value can read the task body's module signals: look
+    // each up where the task is declared.
+    if (assign.assignment && assign.assignment->isLValueArg())
+        for (auto& read : value.reads)
+            read.in_body = true;
     value.data = assign.rhs_signals;
     if (!locals.empty()) {
         std::vector<SignalBits> expanded;
@@ -2026,10 +2139,7 @@ private:
         // A driven net takes the drivers of the bits read: child outputs,
         // assigns and combinational writes.
         if (const auto drivers = facts.drivers.find(&symbol); drivers != facts.drivers.end()) {
-            std::vector<const Driver*> active;
-            for (const auto& driver : drivers->second)
-                if (!intersect(bits, driver.target).empty())
-                    active.push_back(&driver);
+            const auto active = driversOf(drivers->second, facts.driver_index.at(&symbol), bits);
             for (const auto* driver : active) {
                 if (!driver->flop_path.empty()) {
                     if (const auto it = output_map_.find(frame.path + driver->flop_path);
@@ -2238,11 +2348,14 @@ static void resolveToFFs(
     auto it = cont_assigns.find(sig_name);
     if (it != cont_assigns.end()) {
         has_comb = true;
+        // The assigns are the instance body's: a generate scope's flop of the
+        // same name holds only the bits that scope writes.
+        const auto& body = g_instance_frame ? g_instance_frame->path : inst_path;
         for (auto& rhs : it->second.signals) {
             const auto rhs_ranges = feedRanges(it->second.values, rhs, ranges);
             if (rhs_ranges.empty())
                 continue;
-            resolveToFFs(rhs, rhs_ranges, inst_path, output_map, port_map, wire_map, cont_assigns, result, has_comb,
+            resolveToFFs(rhs, rhs_ranges, body, output_map, port_map, wire_map, cont_assigns, result, has_comb,
                          depth + 1, parent_port_chain);
         }
         return;
@@ -2452,6 +2565,52 @@ void reportPorts(const slang::ast::InstanceSymbol& inst, const std::unordered_ma
 }
 } // namespace
 
+// The signals that reads in a called subroutine's body name by `name` where
+// the reading block's scope names another signal or none by it: a module
+// function's `a`, called in a generate block that declares its own `a`.
+static std::vector<const slang::ast::ValueSymbol*>
+hiddenBodyReads(const std::vector<SignalBits>& reads, const std::string& name, const slang::ast::Scope& scope) {
+    using SK = slang::ast::SymbolKind;
+    std::vector<const slang::ast::ValueSymbol*> hidden;
+    const auto root = std::string_view(name).substr(0, name.find('.'));
+    const slang::ast::Symbol* visible = nullptr;
+    for (const auto* at = &scope; at && !visible; at = at->asSymbol().getParentScope()) {
+        visible = at->find(root);
+        if (at->asSymbol().kind == SK::InstanceBody)
+            break;
+    }
+    for (const auto& read : reads) {
+        if (!read.in_body || !read.symbol || read.name != name || read.symbol == visible ||
+            std::find(hidden.begin(), hidden.end(), read.symbol) != hidden.end())
+            continue;
+        const auto kind = read.symbol->getParentScope()->asSymbol().kind;
+        if (kind == SK::InstanceBody || kind == SK::GenerateBlock)
+            hidden.push_back(read.symbol);
+    }
+    return hidden;
+}
+
+// The flops feeding the bits `reads` read of `symbol`, found from where the
+// symbol is declared.
+static void resolveSymbol(const slang::ast::ValueSymbol& symbol, const std::vector<SignalBits>& reads,
+                          const std::unordered_map<std::string, FFNode*>& output_map, std::vector<FFNode*>& result,
+                          bool& has_comb) {
+    if (!g_instance_frame || !g_instance_facts || !g_walk_memo)
+        return;
+    std::vector<BitRange> ranges;
+    for (const auto& read : reads)
+        if (read.symbol == &symbol)
+            ranges.push_back(read.bits);
+    HierarchyWalk walk(output_map, *g_walk_memo, *g_instance_facts);
+    for (const auto& bits : merged(std::move(ranges))) {
+        const auto feed = walk.trace(*g_instance_frame, SignalBits{&symbol, {}, bits});
+        for (auto* ff : feed.flops)
+            if (std::find(result.begin(), result.end(), ff) == result.end())
+                result.push_back(ff);
+        has_comb |= feed.logic;
+    }
+}
+
 // The module body and generate scopes use the same rules for indexed
 // destinations and for controls shared with the data being written.
 static void processBlockEdges(
@@ -2498,10 +2657,23 @@ static void processBlockEdges(
             std::vector<FFNode*> resolved;
             bool logic = !control && value.computed;
             const auto ranges = readRanges(value.reads, name);
+            const auto hidden = hiddenBodyReads(value.reads, name, scope);
+            for (const auto* symbol : hidden)
+                resolveSymbol(*symbol, value.reads, output_map, resolved, logic);
+            const bool named =
+                hidden.empty() || std::any_of(value.reads.begin(), value.reads.end(), [&](const auto& read) {
+                    return read.name == name && std::find(hidden.begin(), hidden.end(), read.symbol) == hidden.end();
+                });
             // A generate-local wire can shadow a flop in the enclosing module.
-            if (g_instance_frame && path != g_instance_frame->path && scope.find(name))
+            // A flop of a variable declared further out, written in this or an
+            // enclosing generate scope, holds only the bits written there.
+            bool walk = g_instance_frame && path != g_instance_frame->path && scope.find(name);
+            for (auto at = path; !walk && g_instance_frame && at.size() > g_instance_frame->path.size();
+                 at.resize(at.rfind('.')))
+                walk = output_map.contains(at + "." + name);
+            if (named && walk)
                 resolveThroughHierarchy(name, path, ranges, output_map, resolved, logic);
-            else
+            else if (named)
                 resolveToFFs(name, ranges, path, output_map, port_map, wire_map, cont_assigns, resolved, logic, 0,
                              parent_port_chain);
             for (auto* source : resolved) {

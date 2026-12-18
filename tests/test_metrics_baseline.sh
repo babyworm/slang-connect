@@ -30,6 +30,26 @@ expect_exit() {
     got="$(exit_of "$1")"
     [ "$got" -eq "$2" ] || { cat "$OUTDIR/$1.err" >&2; fail "$1: expected exit $2, got $got"; }
 }
+# check_report_warnings <name> <count>: run <name> (--format all) printed
+# <count> baseline warnings, and both reports list the same ones.
+check_report_warnings() {
+    python3 - "$OUTDIR/$1" "$2" <<'PY' || fail "$1: baseline warnings in the reports"
+import json, re, sys
+out, count = sys.argv[1], int(sys.argv[2])
+prefix = "svlens metrics: warning: --baseline "
+want = [re.sub(r"^svlens metrics: warning: --baseline '[^']*' ", "", line)
+        for line in open(out + ".err").read().splitlines() if line.startswith(prefix)]
+assert len(want) == count, (count, want)
+got = json.load(open(out + "/metrics_report.json"))["baseline_diff"]["warnings"]
+assert got == want, (got, want)
+md = open(out + "/metrics_report.md").read()
+if want:
+    block = "Baseline warnings:\n\n" + "".join("- The baseline " + w + "\n" for w in want) + "\n"
+    assert block in md, md
+else:
+    assert "Baseline warnings" not in md, md
+PY
+}
 
 # Fixtures: one module 'rg' in several revisions.
 write_rg() {
@@ -156,9 +176,10 @@ for case in "depth_cut:--max-depth 1:--max-depth 65536 but this run uses --max-d
 done
 # The same values given explicitly still compare (and regress).
 run opt_same "$OUTDIR/depth.sv" --top rg -o "$OUTDIR/opt_same" --max-depth 65536 \
-    --max-for-unroll 1024 --normalize-bit-lanes --lane-min-width 2 --baseline "$BASE" --fail-on-regression
+    --max-for-unroll 1024 --normalize-bit-lanes --lane-min-width 2 --baseline "$BASE" --fail-on-regression --format all
 expect_exit opt_same 2
 ! grep -q "warning" "$OUTDIR/opt_same.err" || fail "opt_same: unexpected warning: $(cat "$OUTDIR/opt_same.err")"
+check_report_warnings opt_same 0
 # all mode names its own option.
 set +e
 "$SVLENS_BINARY" all "$OUTDIR/depth.sv" --top rg -o "$OUTDIR/all_opt" --metrics-max-depth 1 \
@@ -176,10 +197,12 @@ d = json.load(open(sys.argv[1]))
 d["options"] = {"roots": "all", "topk": 0}
 json.dump(d, open(sys.argv[2], "w"))
 PY
-run no_opts "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/no_opts" --baseline "$OUTDIR/no_opts.json" --fail-on-regression
+run no_opts "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/no_opts" --baseline "$OUTDIR/no_opts.json" --fail-on-regression \
+    --format all
 expect_exit no_opts 2
 grep -q -- "^svlens metrics: warning: --baseline '$OUTDIR/no_opts.json' does not record --max-depth, --max-for-unroll, --normalize-bit-lanes, --lane-min-width" \
     "$OUTDIR/no_opts.err" || fail "no_opts warning: $(cat "$OUTDIR/no_opts.err")"
+check_report_warnings no_opts 1
 # Without `options` at all (the v0.3.7 shape) --roots cannot be checked
 # either: a baseline of --roots outputs makes every ff_d root look new.
 "$SVLENS_BINARY" metrics "$OUTDIR/v1.sv" --top rg --roots outputs -o "$OUTDIR/base_outputs" >/dev/null
@@ -207,19 +230,27 @@ echo "PASS: a baseline of another --top is rejected"
 
 # A baseline another svlens wrote is compared, with a warning: cone rules
 # change between versions. svlens 0.3.7 wrote report version 1.1.
-grep -q '"version": "1.2"' "$BASE" || fail "report version is not 1.2: $(head -3 "$BASE")"
-sed 's/"tool_version": "[^"]*"/"tool_version": "0.3.7"/; s/"version": "1.2"/"version": "1.1"/' \
+grep -q '"version": "1.3"' "$BASE" || fail "report version is not 1.3: $(head -3 "$BASE")"
+sed 's/"tool_version": "[^"]*"/"tool_version": "0.3.7"/; s/"version": "1.3"/"version": "1.1"/' \
     "$BASE" >"$OUTDIR/stale.json"
-run stale "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/stale" --baseline "$OUTDIR/stale.json" --fail-on-regression
+run stale "$OUTDIR/grow.sv" --top rg -o "$OUTDIR/stale" --baseline "$OUTDIR/stale.json" --fail-on-regression \
+    --format all
 expect_exit stale 2
-grep -q "^svlens metrics: warning: --baseline '$OUTDIR/stale.json' was written by svlens 0.3.7, not this svlens .*, and is in report version 1.1, not 1.2; " \
+grep -q "^svlens metrics: warning: --baseline '$OUTDIR/stale.json' was written by svlens 0.3.7, not this svlens .*, and is in report version 1.1, not 1.3; " \
     "$OUTDIR/stale.err" || fail "stale warning: $(cat "$OUTDIR/stale.err")"
+check_report_warnings stale 1
+# Another svlens and no recorded options: both warnings, in stderr order.
+sed 's/"tool_version": "[^"]*"/"tool_version": "0.3.7"/' "$OUTDIR/no_options.json" >"$OUTDIR/stale_no_options.json"
+run stale_no_options "$OUTDIR/v1.sv" --top rg -o "$OUTDIR/stale_no_options" \
+    --baseline "$OUTDIR/stale_no_options.json" --format all
+expect_exit stale_no_options 0
+check_report_warnings stale_no_options 2
 # Only the report version differs (a 1.1 report from an earlier 0.4.0
 # build): the warning names only that, and it is the only warning.
-sed 's/"version": "1.2"/"version": "1.1"/' "$BASE" >"$OUTDIR/stale_v.json"
+sed 's/"version": "1.3"/"version": "1.1"/' "$BASE" >"$OUTDIR/stale_v.json"
 run stale_v "$OUTDIR/v1.sv" --top rg -o "$OUTDIR/stale_v" --baseline "$OUTDIR/stale_v.json"
 expect_exit stale_v 0
-[ "$(cat "$OUTDIR/stale_v.err")" = "svlens metrics: warning: --baseline '$OUTDIR/stale_v.json' is in report version 1.1, not 1.2; cone rules can change between versions, so a delta can come from the tool rather than the design; regenerate the baseline with this version" ] ||
+[ "$(cat "$OUTDIR/stale_v.err")" = "svlens metrics: warning: --baseline '$OUTDIR/stale_v.json' is in report version 1.1, not 1.3; cone rules can change between versions, so a delta can come from the tool rather than the design; regenerate the baseline with this version" ] ||
     fail "stale_v warning: $(cat "$OUTDIR/stale_v.err")"
 echo "PASS: a baseline of another svlens version warns"
 

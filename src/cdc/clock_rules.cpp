@@ -5,10 +5,12 @@
 #include "slang/ast/ASTVisitor.h"
 #include "slang/ast/Compilation.h"
 #include "slang/ast/EvalContext.h"
+#include "slang/ast/expressions/CallExpression.h"
 #include "slang/ast/expressions/OperatorExpressions.h"
 #include "slang/ast/expressions/SelectExpressions.h"
 #include "slang/ast/statements/ConditionalStatements.h"
 #include "slang/ast/statements/MiscStatements.h"
+#include "slang/ast/symbols/CompilationUnitSymbols.h"
 #include "slang/ast/symbols/MemberSymbols.h"
 #include "slang/ast/symbols/PortSymbols.h"
 #include "slang/ast/symbols/VariableSymbols.h"
@@ -523,7 +525,13 @@ struct ClockRules {
         }
         if (!expressionDependencies(e).empty())
             return {};
-        EvalContext context(root);
+        // The design root has no scope a user function call can run in.
+        bool calls = false;
+        e.visit(makeVisitor([&](auto&, const CallExpression& call) { calls |= !call.isSystemCall(); }));
+        if (calls)
+            return {};
+        // EvalContext(root) would bind the root's missing parent scope (UB); the root is itself a scope.
+        EvalContext context(ASTContext(root.as<RootSymbol>(), LookupLocation::max));
         if (const auto v = e.eval(context); v && v.isInteger() && !v.hasUnknown())
             return v.isTrue();
         return {};

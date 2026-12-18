@@ -335,6 +335,9 @@ cmake -B build-offline -DCMAKE_PREFIX_PATH="$HOME/.local" -DSVLENS_FETCH_DEPS=OF
   file, for example `slang 10.0 or newer not found (found slang 9.1.0 at
   /opt/slang/lib/cmake/slang/slangConfig.cmake)`. Install slang 10.0 or
   newer into its own prefix and pass that prefix in `CMAKE_PREFIX_PATH`.
+- CMake uses the first slang 10.0 or newer on the search path, even behind an
+  older slang. `-Dslang_DIR=<dir with slangConfig.cmake>` picks one install
+  and skips that search.
 
 ### Offline mode fails immediately
 
