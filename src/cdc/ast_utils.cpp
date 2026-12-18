@@ -119,6 +119,20 @@ std::span<const slang::ast::Expression* const> callReads(const slang::ast::CallE
     return call.arguments();
 }
 
+std::vector<const slang::ast::Expression*> inoutReads(const slang::ast::CallExpression& call) {
+    std::vector<const slang::ast::Expression*> reads;
+    const auto* sub = call.isSystemCall() ? nullptr : std::get<0>(call.subroutine);
+    if (!sub)
+        return reads;
+    const auto formals = sub->getArguments();
+    const auto actuals = call.arguments();
+    for (size_t i = 0; i < formals.size() && i < actuals.size(); ++i)
+        if (formals[i]->direction == slang::ast::ArgumentDirection::InOut && actuals[i])
+            if (const auto* arg = actuals[i]->as_if<slang::ast::AssignmentExpression>(); arg && arg->isLValueArg())
+                reads.push_back(&arg->left());
+    return reads;
+}
+
 namespace {
 
 // A net or variable of an instance: declared in its body or in a generate
@@ -636,6 +650,10 @@ void collectReferencedSignals(const slang::ast::Expression& expr,
             for (const auto* arg :
                  task ? std::span<const slang::ast::Expression* const>(task->arguments) : callReads(call))
                 if (arg)
+                    collectReferencedSignals(*arg, signals);
+            // No output taskOutputReads follows reads an inout's incoming value.
+            if (!task)
+                for (const auto* arg : inoutReads(call))
                     collectReferencedSignals(*arg, signals);
             for (const auto& read : subroutineReads(call))
                 if (!task || task->keeps(*read.expr))

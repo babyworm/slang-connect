@@ -36,6 +36,10 @@ std::string generateBlockName(const slang::ast::GenerateBlockSymbol& block);
 /// ($bits, $size, $left, ...).
 std::span<const slang::ast::Expression* const> callReads(const slang::ast::CallExpression& call);
 
+/// The variables a call's inout arguments pass in. slang wraps each such
+/// actual in an lvalue argument assignment, which reads nothing itself.
+std::vector<const slang::ast::Expression*> inoutReads(const slang::ast::CallExpression& call);
+
 /// A dynamic index (a select's selector or bound) and the constant a call's
 /// arguments give it.
 using FixedIndex = std::pair<const slang::ast::Expression*, int32_t>;

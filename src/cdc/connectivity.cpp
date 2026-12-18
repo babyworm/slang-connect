@@ -716,6 +716,10 @@ void collectReads(const slang::ast::Expression& expr, std::vector<SignalBits>& r
         for (const auto* arg : task ? std::span<const slang::ast::Expression* const>(task->arguments) : callReads(call))
             if (arg)
                 collectReads(*arg, reads);
+        // No output taskOutputReads follows reads an inout's incoming value.
+        if (!task)
+            for (const auto* arg : inoutReads(call))
+                collectReads(*arg, reads);
         const auto body = reads.size();
         for (const auto& read : subroutineReads(call)) {
             if (task && !task->keeps(*read.expr))

@@ -606,6 +606,12 @@ run task_output 4 --top task_output_read "$F/task_output_read.sv" -o "$W/fbr" --
 crossing '"source": "task_output_read.a_body", "dest": "task_output_read.q_body",.*"path": \["a_body"\],.*"source_line": 23,'
 crossing '"source": "task_output_read.a_arg", "dest": "task_output_read.q_arg",.*"path": \["a_arg"\],.*"source_line": 24,'
 crossing '"source": "task_output_read.a_comb", "dest": "task_output_read.q_comb",.*"path": \["m"\],.*"source_line": 25,'
+# A task's inout argument passes its incoming value in; one the task
+# overwrites with a constant does not
+run task_inout 2 --top task_inout_read "$F/task_inout_read.sv" -o "$W/tio" --format json
+file_has "$W/tio/cdc_report.json" '"source": "task_inout_read.a_tmp", "dest": "task_inout_read.q_tmp"'
+file_has "$W/tio/cdc_report.json" '"source": "task_inout_read.a_out", "dest": "task_inout_read.q_out"'
+file_lacks "$W/tio/cdc_report.json" '"source": "task_inout_read.a_clr"'
 
 # --- A clock-YAML group can name a clock found only on a flop's event control
 printf 'domain_groups:\n  related:\n    - [aclk, pclk]\n' >"$W/eoc.yaml"

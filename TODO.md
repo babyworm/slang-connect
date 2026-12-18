@@ -39,6 +39,9 @@ Delete it when the list is empty.
 - An independent review of the branch found false VIOLATIONs in the first
   version of the body reads (an index formal bound to a genvar gave N^2
   findings; task outputs read every input); they were fixed and re-checked.
+  A second review before the merge found that an inout argument's incoming
+  value was lost (`t = a_q; inv(t); q <= t;` exited 0, a VIOLATION on
+  main); it is read again (`task_inout_read`).
 - Full ctest 1006/1006 at 89918c9, also in UBSan and ASan builds (ASan with
   slang built without mimalloc), with no sanitizer reports. OpenTitan: every
   gate passes; top_earlgrey cdc VIOLATION / CAUTION / INFO = 10045 / 918 /
